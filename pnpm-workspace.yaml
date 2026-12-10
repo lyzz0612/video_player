@@ -5,3 +5,7 @@ nodeLinker: hoisted
 # pnpm 12 默认不跑依赖的构建脚本，tsx 依赖 esbuild，需要放行
 allowBuilds:
   esbuild: true
+
+# 新版 pnpm 会拒绝 24 小时内发布的包（minimumReleaseAge）。
+# 依赖版本已由 pnpm-lock.yaml 锁定，这里关掉时间门禁，否则 CI 装不上刚发布的 React Native 补丁版本。
+minimumReleaseAge: 0
