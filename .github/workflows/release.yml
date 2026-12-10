@@ -1,0 +1,174 @@
+name: release
+
+# push 到 master 自动发版：版本号取最新 tag 的补丁号 +1。
+# 签名与 R2 凭据都从 Secret Gate 按仓库 OIDC 身份拉取，仓库里不存任何密钥。
+on:
+  push:
+    branches: [master]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 单元测试与类型检查
+        run: |
+          pnpm test
+          pnpm typecheck
+
+      - name: 计算版本号
+        id: version
+        run: |
+          latest=$(git tag --list 'v*' --sort=-v:refname | head -n1)
+          if [ -z "$latest" ]; then
+            next=0.1.0
+          else
+            IFS=. read -r major minor patch <<< "${latest#v}"
+            next="$major.$minor.$((patch + 1))"
+          fi
+          IFS=. read -r major minor patch <<< "$next"
+          echo "name=$next" >> "$GITHUB_OUTPUT"
+          echo "code=$((major * 10000 + minor * 100 + patch))" >> "$GITHUB_OUTPUT"
+          echo "previous=$latest" >> "$GITHUB_OUTPUT"
+          echo "版本 $next（versionCode $((major * 10000 + minor * 100 + patch))），上一版 ${latest:-无}"
+
+      - name: 拉取签名密钥
+        uses: lyzz0612/shared-workflows/fetch-secrets@v1
+        with:
+          group: android/jks
+
+      - name: 拉取 R2 凭据
+        uses: lyzz0612/shared-workflows/fetch-secrets@v1
+        with:
+          group: cf/r2
+
+      - name: 还原 keystore
+        run: |
+          printf '%s' "$ANDROID_JKS_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          if [ ! -s "$RUNNER_TEMP/release.jks" ]; then
+            echo "::error::keystore 解码后为空"
+            exit 1
+          fi
+
+      - name: 生成原生工程
+        env:
+          APP_VERSION: ${{ steps.version.outputs.name }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: npx expo prebuild --platform android --clean --no-install
+
+      - name: 注入发布签名
+        run: |
+          export JKS_FILE="$RUNNER_TEMP/release.jks"
+          export JKS_STORE_PASSWORD="$ANDROID_JKS_PASSWORD"
+          export JKS_KEY_ALIAS="$ANDROID_JKS_ALIAS"
+          export JKS_KEY_PASSWORD="$ANDROID_JKS_KEY_PASSWORD"
+          node scripts/patch-android-signing.mjs
+
+      - name: 构建 APK（arm64）
+        env:
+          APP_VERSION: ${{ steps.version.outputs.name }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          export JKS_FILE="$RUNNER_TEMP/release.jks"
+          export JKS_STORE_PASSWORD="$ANDROID_JKS_PASSWORD"
+          export JKS_KEY_ALIAS="$ANDROID_JKS_ALIAS"
+          export JKS_KEY_PASSWORD="$ANDROID_JKS_KEY_PASSWORD"
+          cd android
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+
+      - name: 生成更新清单
+        id: manifest
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+          CODE: ${{ steps.version.outputs.code }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+        run: |
+          apk=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n1)
+          asset="video-player-$VERSION-arm64.apk"
+          cp "$apk" "$asset"
+          sha=$(sha256sum "$asset" | cut -d' ' -f1)
+          size=$(stat -c%s "$asset")
+          if [ -n "$PREVIOUS" ]; then
+            notes=$(git log --pretty='- %s' "$PREVIOUS..HEAD" | head -n 20)
+          else
+            notes="首个版本"
+          fi
+          base="${CF_R2_PUBLIC_BASE_URL%/}"
+          jq -n --arg v "$VERSION" --argjson c "$CODE" \
+                --arg u "$base/video-player/android/v$VERSION/$asset" \
+                --arg s "$sha" --argjson z "$size" --arg n "$notes" \
+                '{versionName: $v, versionCode: $c, url: $u, sha256: $s, size: $z, notes: $n}' > latest.json
+          cat latest.json
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      - name: 上传到 R2
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+          ASSET: ${{ steps.manifest.outputs.asset }}
+        run: |
+          export AWS_ACCESS_KEY_ID="$CF_R2_ACCESS_KEY_ID"
+          export AWS_SECRET_ACCESS_KEY="$CF_R2_SECRET_ACCESS_KEY"
+          export AWS_DEFAULT_REGION=auto
+          endpoint="https://$CF_R2_ACCOUNT_ID.r2.cloudflarestorage.com"
+
+          # 先传安装包，最后传清单：清单先到会出现指向 404 的窗口期
+          aws s3 cp "$ASSET" "s3://$CF_R2_BUCKET/video-player/android/v$VERSION/$ASSET" \
+            --endpoint-url "$endpoint" \
+            --content-type application/vnd.android.package-archive \
+            --cache-control "public, max-age=31536000, immutable"
+          aws s3 cp latest.json "s3://$CF_R2_BUCKET/video-player/android/latest.json" \
+            --endpoint-url "$endpoint" \
+            --content-type application/json \
+            --cache-control "no-cache"
+
+      - name: 打 tag
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          git tag "v$VERSION"
+          git push origin "v$VERSION"
+
+      - name: 汇总
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+          ASSET: ${{ steps.manifest.outputs.asset }}
+        run: |
+          {
+            echo "## v$VERSION"
+            echo ""
+            echo "- 安装包：${CF_R2_PUBLIC_BASE_URL%/}/video-player/android/v$VERSION/$ASSET"
+            echo "- 更新清单：${CF_R2_PUBLIC_BASE_URL%/}/video-player/android/latest.json"
+          } >> "$GITHUB_STEP_SUMMARY"

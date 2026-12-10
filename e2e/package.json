@@ -1,0 +1,13 @@
+{
+  "name": "video-player-e2e",
+  "private": true,
+  "type": "module",
+  "description": "浏览器端到端测试：真实视频片库 + dufs WebDAV + 本机 Chrome。依赖独立安装，不进主工程。",
+  "scripts": {
+    "library": "node make-library.mjs",
+    "test": "node run-real.mjs ../.e2e/real"
+  },
+  "dependencies": {
+    "playwright-core": "1.57.0"
+  }
+}

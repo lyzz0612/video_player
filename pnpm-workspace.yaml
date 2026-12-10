@@ -1,0 +1,2 @@
+# React Native 的原生构建（CMake / Gradle）在 Windows 上不认 pnpm 的符号链接布局，用平铺 node_modules
+nodeLinker: hoisted

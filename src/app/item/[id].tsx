@@ -1,0 +1,215 @@
+/**
+ * 作品详情：背景图 + 海报 + 番号标题 + 片源选择 + 播放 + 演员 / 合集 / 标签。
+ */
+import { router, useLocalSearchParams } from 'expo-router';
+import { useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { RemoteImage } from '@/components/poster';
+import { Button, Chip, Display, EmptyState, Icon, Label } from '@/components/ui';
+import { formatClock, stripCode } from '@/core/format';
+import type { MediaFile } from '@/core/library';
+import { formatBytes } from '@/core/update';
+import { getLibrary, notifyLibraryChanged, useLibraryQuery } from '@/services/library-store';
+import { colors, POSTER_RATIO, radius, space } from '@/theme';
+
+export default function ItemScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const { data: item, loading } = useLibraryQuery((library) => library.getItem(Number(id)), [id]);
+  const [pickedMediaId, setMediaId] = useState<number | null>(null);
+  const [plotOpen, setPlotOpen] = useState(false);
+  const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+
+  // 加载中或不存在
+  if (!item) {
+    return loading ? null : <EmptyState icon="error" title="作品不存在" />;
+  }
+
+  // 没手动选过时：上次播放的片源，否则第一个可用的
+  const available = item.media.filter((media) => media.status === 'ok');
+  const mediaId = pickedMediaId ?? available.find((media) => media.id === item.lastMediaId)?.id ?? available[0]?.id ?? null;
+
+  const heroHeight = Math.min(width * 0.62, 340) + insets.top;
+  const posterWidth = Math.min(132, width * 0.32);
+  const resumable = item.positionSec > 0 && mediaId != null && mediaId === item.lastMediaId;
+  const accountId = item.media[0]?.accountId ?? null;
+  const meta = [item.releaseDate, item.durationMin ? `${Math.round(item.durationMin)} 分钟` : null, item.studio].filter(Boolean).join(' · ');
+
+  const play = () => {
+    // 没有可播放的片源
+    if (mediaId == null) {
+      return;
+    }
+
+    router.push({ pathname: '/player/[mediaId]', params: { mediaId: String(mediaId), itemId: String(item.id) } });
+  };
+
+  const toggleFavorite = async () => {
+    const library = await getLibrary();
+
+    await library.toggleFavorite(item.id);
+    notifyLibraryChanged();
+  };
+
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: colors.bg }} contentContainerStyle={{ paddingBottom: 64 }}>
+      <View style={{ height: heroHeight }}>
+        <RemoteImage uri={item.fanartUrl ?? item.posterUrl} accountId={accountId} fallback="" style={StyleSheet.absoluteFill} />
+        <View style={[StyleSheet.absoluteFill, styles.heroShade]} />
+        <View style={styles.heroFade} />
+      </View>
+
+      <View style={[styles.head, { marginTop: -posterWidth * 0.9 }]}>
+        <View style={[styles.poster, { width: posterWidth, height: posterWidth * POSTER_RATIO }]}>
+          <RemoteImage uri={item.posterUrl} accountId={accountId} fallback={item.code} style={StyleSheet.absoluteFill} />
+        </View>
+        <View style={styles.headText}>
+          <View style={styles.codePlate}>
+            <Display size={15} style={{ color: colors.accentInk }}>
+              {item.code}
+            </Display>
+          </View>
+          <Label size={17} weight="600" numberOfLines={4} style={{ lineHeight: 23 }}>
+            {stripCode(item.title, item.code) ?? '未命名'}
+          </Label>
+          {meta ? (
+            <Label tone="dim" size={12}>
+              {meta}
+            </Label>
+          ) : null}
+        </View>
+      </View>
+
+      <View style={styles.actions}>
+        <Button
+          label={resumable ? `继续 ${formatClock(item.positionSec)}` : '播放'}
+          icon="play_arrow"
+          onPress={play}
+          disabled={mediaId == null}
+          style={{ flex: 1 }}
+        />
+        <Pressable onPress={toggleFavorite} style={styles.favButton} accessibilityLabel={item.favorite ? '取消收藏' : '收藏'}>
+          <Icon name={item.favorite ? 'favorite' : 'favorite_border'} size={24} color={item.favorite ? colors.accent : colors.text} />
+        </Pressable>
+      </View>
+
+      {item.media.length > 0 ? (
+        <Block title={item.media.length > 1 ? `片源 · ${item.media.length}` : '片源'}>
+          {item.media.map((media) => (
+            <MediaRow key={media.id} media={media} selected={media.id === mediaId} onPress={() => setMediaId(media.id)} />
+          ))}
+        </Block>
+      ) : null}
+
+      {item.plot ? (
+        <Block title="简介">
+          <Pressable onPress={() => setPlotOpen((open) => !open)}>
+            <Label tone="dim" style={{ lineHeight: 21 }} numberOfLines={plotOpen ? undefined : 3}>
+              {item.plot}
+            </Label>
+          </Pressable>
+        </Block>
+      ) : null}
+
+      <ChipBlock title="演员" kind="person" entries={item.actors} />
+      <ChipBlock title="合集" kind="collection" entries={item.collections} />
+      <ChipBlock title="标签" kind="tag" entries={item.tags} />
+    </ScrollView>
+  );
+}
+
+/**
+ * 详情页分块。
+ */
+function Block({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <View style={styles.block}>
+      <Display size={16} tone="dim">
+        {title}
+      </Display>
+      {children}
+    </View>
+  );
+}
+
+/**
+ * 演员 / 合集 / 标签：点击进对应作品列表。没有数据不渲染。
+ */
+function ChipBlock({ title, kind, entries }: { title: string; kind: 'person' | 'collection' | 'tag'; entries: { id: number; name: string }[] }) {
+  // 空块不渲染
+  if (entries.length === 0) {
+    return null;
+  }
+
+  return (
+    <Block title={title}>
+      <View style={styles.chips}>
+        {entries.map((entry) => (
+          <Chip key={entry.id} label={entry.name} onPress={() => router.push({ pathname: '/browse/[kind]', params: { kind, id: String(entry.id) } })} />
+        ))}
+      </View>
+    </Block>
+  );
+}
+
+/**
+ * 片源行：文件名 + 来源 · 大小 · 分段 · 修饰词。
+ */
+function MediaRow({ media, selected, onPress }: { media: MediaFile; selected: boolean; onPress: () => void }) {
+  const name = media.remotePath.split('/').pop() ?? media.remotePath;
+  const missing = media.status === 'missing';
+  const detail = [media.accountName, formatBytes(media.size), media.part ? `第 ${media.part} 段` : null, ...media.mods, missing ? '文件已不存在' : null]
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <Pressable onPress={onPress} disabled={missing} style={[styles.mediaRow, selected && styles.mediaRowOn, missing && { opacity: 0.45 }]}>
+      <View style={[styles.radio, selected && styles.radioOn]} />
+      <View style={{ flex: 1, gap: 3 }}>
+        <Label size={13} weight="500" numberOfLines={1}>
+          {name}
+        </Label>
+        <Label tone="faint" size={12} numberOfLines={1}>
+          {detail}
+        </Label>
+      </View>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  heroShade: { backgroundColor: 'rgba(14, 13, 11, 0.35)' },
+  heroFade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 120, backgroundColor: colors.bg, opacity: 0.85 },
+  head: { flexDirection: 'row', alignItems: 'flex-end', gap: space.lg, paddingHorizontal: space.lg },
+  poster: { borderRadius: radius.md, overflow: 'hidden', borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surfaceRaised },
+  headText: { flex: 1, gap: space.sm, paddingBottom: space.xs },
+  codePlate: { alignSelf: 'flex-start', backgroundColor: colors.accent, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 3 },
+  actions: { flexDirection: 'row', gap: space.md, paddingHorizontal: space.lg, marginTop: space.xl },
+  favButton: {
+    width: 48,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+  },
+  block: { paddingHorizontal: space.lg, marginTop: space.xl, gap: space.md },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
+  mediaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    padding: space.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+  },
+  mediaRowOn: { borderColor: colors.accentDeep },
+  radio: { width: 16, height: 16, borderRadius: 8, borderWidth: 2, borderColor: colors.textFaint },
+  radioOn: { borderColor: colors.accent, backgroundColor: colors.accent },
+});

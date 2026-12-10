@@ -1,0 +1,578 @@
+/**
+ * 全屏播放：expo-video（Android 底层是 Media3 ExoPlayer）+ 自绘 OSD 与手势。
+ *
+ * 手势：
+ *   左半屏上下滑 → 亮度；右半屏上下滑 → 音量；左右横滑 → 进度（拖动只改 HUD，抬手才 seek）
+ *   单击 → 显隐 OSD；双击中间 → 暂停 / 继续；长按 → 临时倍速，松手复原
+ * 左右边缘留 28dp 不接手势，让给系统返回。
+ */
+import * as Brightness from 'expo-brightness';
+import { useEventListener } from 'expo';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useVideoPlayer, VideoView } from 'expo-video';
+import { useEffect, useRef, useState } from 'react';
+import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import {
+  GestureDetector,
+  MouseButton,
+  useExclusiveGestures,
+  useLongPressGesture,
+  usePanGesture,
+  useSimultaneousGestures,
+  useTapGesture,
+} from 'react-native-gesture-handler';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import { Display, EmptyState, Icon, Label } from '@/components/ui';
+import { formatClock, stripCode } from '@/core/format';
+import type { MediaFile } from '@/core/library';
+import { getClient, getLibrary, notifyLibraryChanged } from '@/services/library-store';
+import { readDuration, seekPlayer, setPlayerRate, setPlayerVolume } from '@/player/commands';
+import { RATE_OPTIONS, usePlayerSettings } from '@/services/settings';
+import { colors, space } from '@/theme';
+
+const EDGE_GUARD = 28;
+const OSD_HIDE_MS = 3500;
+const SAVE_EVERY_MS = 10000;
+
+type Source = { uri: string; headers: Record<string, string>; title: string; media: MediaFile; startAt: number };
+
+export default function PlayerScreen() {
+  const { mediaId, itemId } = useLocalSearchParams<{ mediaId: string; itemId: string }>();
+  const [source, setSource] = useState<Source | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    resolveSource(Number(mediaId), Number(itemId)).then(setSource, (reason: Error) => setError(reason.message));
+  }, [mediaId, itemId]);
+
+  // 地址解析失败
+  if (error) {
+    return (
+      <View style={styles.screen}>
+        <EmptyState icon="error" title="无法播放" hint={error} />
+      </View>
+    );
+  }
+
+  // 解析中
+  if (!source) {
+    return <View style={styles.screen} />;
+  }
+
+  return <Player source={source} itemId={Number(itemId)} />;
+}
+
+/**
+ * 查媒体文件、拼带鉴权的地址，并取续播位置（只有同一片源才续播）。
+ */
+async function resolveSource(mediaId: number, itemId: number): Promise<Source> {
+  const library = await getLibrary();
+  const media = await library.getMedia(mediaId);
+  const item = await library.getItem(itemId);
+
+  // 媒体不存在
+  if (!media || !item) {
+    throw new Error('片源不存在');
+  }
+
+  const account = await library.getAccount(media.accountId);
+
+  // 视频源已删除
+  if (!account) {
+    throw new Error('视频源已删除');
+  }
+
+  const { client } = await getClient(account);
+  const { uri, headers } = client.createSource(media.remotePath);
+  const startAt = item.lastMediaId === media.id ? item.positionSec : 0;
+
+  return { uri, headers, title: `${item.code}  ${stripCode(item.title, item.code) ?? ''}`.trim(), media, startAt };
+}
+
+function Player({ source, itemId }: { source: Source; itemId: number }) {
+  const settings = usePlayerSettings();
+  const { width, height } = useWindowDimensions();
+  const player = useVideoPlayer({ uri: source.uri, headers: source.headers, useCaching: true }, (instance) => {
+    instance.timeUpdateEventInterval = 0.5;
+    instance.keepScreenOnWhilePlaying = true;
+  });
+  const started = useRef(false);
+
+  const [osd, setOsd] = useState(true);
+  const [playing, setPlaying] = useState(true);
+  const [time, setTime] = useState(source.startAt);
+  const [duration, setDuration] = useState(0);
+  const [buffering, setBuffering] = useState(true);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [pickedRate, setPickedRate] = useState<number | null>(null);
+  const [hud, setHud] = useState<{ icon: string; text: string; ratio?: number } | null>(null);
+  const [scrub, setScrub] = useState<number | null>(null);
+  const [rateMenu, setRateMenu] = useState(false);
+
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hudTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSaved = useRef(0);
+  // 两个滑动手势各用一份起点，避免同时 onBegin 时互相覆盖
+  const seekStart = useRef(0);
+  const levelStart = useRef(0);
+  const scrubTarget = useRef<number | null>(null);
+  const holdingRate = useRef<number | null>(null);
+  const durationRef = useRef(0);
+  // 用户没手动选过倍速时跟随设置里的默认倍速
+  const rate = pickedRate ?? settings.defaultRate;
+
+  /**
+   * 写进度到库。时长未知时不写。
+   */
+  const saveProgress = (position: number) => {
+    const total = readDuration(player) || durationRef.current;
+
+    if (!total) {
+      return;
+    }
+
+    getLibrary()
+      .then((library) => library.saveProgress(itemId, source.media.id, position, total))
+      .then(notifyLibraryChanged)
+      .catch(() => undefined);
+  };
+
+  //region 播放器事件
+
+  useEffect(() => {
+    setPlayerRate(player, rate);
+  }, [player, rate]);
+
+  useEventListener(player, 'timeUpdate', ({ currentTime }) => {
+    const total = readDuration(player);
+
+    durationRef.current = total || durationRef.current;
+    setTime(currentTime);
+    setDuration(total);
+
+    // 定期保存进度
+    if (Date.now() - lastSaved.current > SAVE_EVERY_MS) {
+      lastSaved.current = Date.now();
+      saveProgress(currentTime);
+    }
+  });
+
+  useEventListener(player, 'playingChange', ({ isPlaying }) => setPlaying(isPlaying));
+
+  useEventListener(player, 'statusChange', ({ status, error: playerError }) => {
+    setBuffering(status === 'loading');
+
+    // 首次可播时跳到续播位置再开始。不放在 useVideoPlayer 的 setup 里：
+    // Web 上 setup 执行时 <video> 还没挂载，play() 与 currentTime 都不生效。
+    if (status === 'readyToPlay' && !started.current) {
+      started.current = true;
+
+      if (source.startAt > 0) {
+        seekPlayer(player, source.startAt);
+      }
+
+      player.play();
+    }
+
+    // 解码或网络失败
+    if (status === 'error') {
+      setFailure(describePlaybackError(playerError?.message, source.headers));
+    }
+  });
+
+  useEventListener(player, 'playToEnd', () => saveProgress(readDuration(player)));
+
+  useEffect(() => {
+    // Web 的 <video> 加载失败时 expo-video 不一定发 error 状态，20 秒没起播就提示
+    if (Platform.OS !== 'web') {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      if (!player.playing && readDuration(player) === 0) {
+        setFailure(describePlaybackError(undefined, source.headers));
+      }
+    }, 20000);
+
+    return () => clearTimeout(timer);
+  }, [player, source]);
+
+  useEffect(() => {
+    // 首次进入几秒后自动收起 OSD
+    hideTimer.current = setTimeout(() => setOsd(false), OSD_HIDE_MS);
+
+    return () => {
+      // 退出时保存进度、清理计时器、恢复系统亮度
+      saveProgress(player.currentTime);
+
+      if (hideTimer.current) {
+        clearTimeout(hideTimer.current);
+      }
+
+      if (Platform.OS !== 'web') {
+        Brightness.restoreSystemBrightnessAsync().catch(() => undefined);
+      }
+    };
+    // 只在挂载 / 卸载时执行
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  //endregion
+
+  //region OSD
+
+  /**
+   * 显示 OSD 并在几秒后自动隐藏。
+   */
+  const revealOsd = () => {
+    setOsd(true);
+
+    if (hideTimer.current) {
+      clearTimeout(hideTimer.current);
+    }
+
+    hideTimer.current = setTimeout(() => setOsd(false), OSD_HIDE_MS);
+  };
+
+  /**
+   * 短暂显示中央提示。
+   */
+  const flashHud = (icon: string, text: string, ratio?: number) => {
+    setHud({ icon, text, ratio });
+
+    if (hudTimer.current) {
+      clearTimeout(hudTimer.current);
+    }
+
+    hudTimer.current = setTimeout(() => setHud(null), 700);
+  };
+
+  const togglePlay = () => {
+    // 播放中则暂停并常显 OSD
+    if (player.playing) {
+      player.pause();
+      setOsd(true);
+    } else {
+      player.play();
+      revealOsd();
+    }
+  };
+
+  const seekBy = (seconds: number) => {
+    const target = seekPlayer(player, player.currentTime + seconds);
+
+    setTime(target);
+    flashHud(seconds > 0 ? 'forward_10' : 'replay_10', `${seconds > 0 ? '+' : ''}${seconds}s`);
+    revealOsd();
+  };
+
+  const changeRate = (value: number) => {
+    setPickedRate(value);
+    setRateMenu(false);
+    flashHud('speed', `${value}x`);
+  };
+
+  //endregion
+
+  //region 手势
+
+  const inGuard = (x: number) => x < EDGE_GUARD || x > width - EDGE_GUARD;
+
+  const tap = useTapGesture({
+    runOnJS: true,
+    maxDuration: 250,
+    onDeactivate: () => {
+      // 显示中则收起，否则显示并计时自动收起
+      if (osd) {
+        setOsd(false);
+      } else {
+        revealOsd();
+      }
+    },
+  });
+
+  const doubleTap = useTapGesture({
+    runOnJS: true,
+    numberOfTaps: 2,
+    onDeactivate: (event) => {
+      // 只认中间三分之一
+      if (event.x > width / 3 && event.x < (width * 2) / 3) {
+        togglePlay();
+      }
+    },
+  });
+
+  const hold = useLongPressGesture({
+    runOnJS: true,
+    minDuration: 500,
+    onActivate: () => {
+      holdingRate.current = rate;
+      setPlayerRate(player, settings.holdRate);
+      setHud({ icon: 'speed', text: `${settings.holdRate}x 快进中` });
+    },
+    onFinalize: () => {
+      // 松手复原
+      if (holdingRate.current != null) {
+        setPlayerRate(player, holdingRate.current);
+        holdingRate.current = null;
+        setHud(null);
+      }
+    },
+  });
+
+  const horizontal = usePanGesture({
+    runOnJS: true,
+    mouseButton: MouseButton.LEFT,
+    activeOffsetX: [-14, 14],
+    failOffsetY: [-20, 20],
+    onBegin: () => {
+      seekStart.current = player.currentTime;
+      scrubTarget.current = null;
+    },
+    onUpdate: (event) => {
+      // 边缘留给系统返回
+      if (inGuard(event.absoluteX - event.translationX)) {
+        return;
+      }
+
+      const total = readDuration(player);
+      const delta = (event.translationX / width) * settings.swipeFullWidthSec;
+      const target = Math.max(0, Math.min(total || Number.MAX_SAFE_INTEGER, seekStart.current + delta));
+
+      scrubTarget.current = target;
+      setScrub(target);
+      setHud({ icon: delta >= 0 ? 'forward_10' : 'replay_10', text: `${formatClock(target)} / ${formatClock(total)}`, ratio: total ? target / total : 0 });
+    },
+    onFinalize: () => {
+      // 抬手才 seek，拖动过程不发请求
+      if (scrubTarget.current != null) {
+        setTime(seekPlayer(player, scrubTarget.current));
+        scrubTarget.current = null;
+      }
+
+      setScrub(null);
+      setHud(null);
+    },
+  });
+
+  const vertical = usePanGesture({
+    runOnJS: true,
+    mouseButton: MouseButton.LEFT,
+    activeOffsetY: [-14, 14],
+    failOffsetX: [-20, 20],
+    onBegin: (event) => {
+      const left = event.x < width / 2;
+
+      // 亮度要异步读，读到之前先不响应（-1）
+      levelStart.current = left ? -1 : player.volume;
+
+      if (left && Platform.OS !== 'web') {
+        Brightness.getBrightnessAsync().then((value) => {
+          levelStart.current = value;
+        });
+      }
+    },
+    onUpdate: (event) => {
+      const startX = event.absoluteX - event.translationX;
+
+      // 边缘留给系统返回；亮度还没读到
+      if (inGuard(startX) || levelStart.current < 0) {
+        return;
+      }
+
+      const next = Math.max(0, Math.min(1, levelStart.current - event.translationY / (height * 0.8)));
+
+      // 左半屏亮度，右半屏音量
+      if (startX < width / 2) {
+        if (Platform.OS !== 'web') {
+          Brightness.setBrightnessAsync(next).catch(() => undefined);
+        }
+
+        setHud({ icon: 'brightness_6', text: `亮度 ${Math.round(next * 100)}%`, ratio: next });
+      } else {
+        setPlayerVolume(player, next);
+        setHud({ icon: 'volume_up', text: `音量 ${Math.round(next * 100)}%`, ratio: next });
+      }
+    },
+    onFinalize: () => setHud(null),
+  });
+
+  const taps = useExclusiveGestures(doubleTap, tap);
+  const gestures = useSimultaneousGestures(useExclusiveGestures(horizontal, vertical, hold), taps);
+
+  //endregion
+
+  const shownTime = scrub ?? time;
+  const ratio = duration > 0 ? shownTime / duration : 0;
+
+  return (
+    <View style={styles.screen}>
+      <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="contain" />
+
+      <GestureDetector gesture={gestures} userSelect="none" touchAction="none">
+        <View style={StyleSheet.absoluteFill} collapsable={false} />
+      </GestureDetector>
+
+      {buffering && !failure ? (
+        <View pointerEvents="none" style={styles.center}>
+          <View style={styles.spinner}>
+            <Label tone="dim" size={13}>
+              缓冲中…
+            </Label>
+          </View>
+        </View>
+      ) : null}
+
+      {hud ? (
+        <View pointerEvents="none" style={styles.center}>
+          <View style={styles.hud}>
+            <Icon name={hud.icon} size={28} color={colors.accent} />
+            <Display size={22}>{hud.text}</Display>
+            {hud.ratio != null ? (
+              <View style={styles.hudTrack}>
+                <View style={[styles.hudFill, { width: `${hud.ratio * 100}%` }]} />
+              </View>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
+      {failure ? (
+        <View style={[StyleSheet.absoluteFill, styles.failure]}>
+          <EmptyState icon="error" title="播放失败" hint={failure} />
+          <Pressable onPress={() => router.back()} style={styles.failureBack}>
+            <Label tone="accent" weight="600">
+              返回
+            </Label>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {osd && !failure ? (
+        <SafeAreaView pointerEvents="box-none" style={StyleSheet.absoluteFill} edges={['top', 'bottom', 'left', 'right']}>
+          <View style={styles.topBar}>
+            <Pressable onPress={() => router.back()} hitSlop={12} accessibilityLabel="返回">
+              <Icon name="arrow_back" size={26} />
+            </Pressable>
+            <Label size={15} weight="600" numberOfLines={1} style={{ flex: 1 }}>
+              {source.title}
+            </Label>
+          </View>
+
+          <View style={{ flex: 1 }} pointerEvents="box-none" />
+
+          <View style={styles.controls}>
+            <Pressable onPress={() => seekBy(-settings.seekStepSec)} hitSlop={10} accessibilityLabel="后退">
+              <Icon name="replay_10" size={34} />
+            </Pressable>
+            <Pressable onPress={togglePlay} hitSlop={10} style={styles.playButton} accessibilityLabel={playing ? '暂停' : '播放'}>
+              <Icon name={playing ? 'pause' : 'play_arrow'} size={40} color={colors.accentInk} />
+            </Pressable>
+            <Pressable onPress={() => seekBy(settings.seekStepSec)} hitSlop={10} accessibilityLabel="快进">
+              <Icon name="forward_10" size={34} />
+            </Pressable>
+          </View>
+
+          <View style={styles.bottomBar}>
+            <Display size={15} medium>
+              {formatClock(shownTime)}
+            </Display>
+            <SeekBar
+              ratio={ratio}
+              buffered={duration > 0 ? player.bufferedPosition / duration : 0}
+              onSeek={(value) => {
+                setTime(seekPlayer(player, value * duration));
+                revealOsd();
+              }}
+            />
+            <Display size={15} medium tone="dim">
+              {formatClock(duration)}
+            </Display>
+            <Pressable onPress={() => setRateMenu((open) => !open)} style={styles.rateButton}>
+              <Display size={15}>{rate}x</Display>
+            </Pressable>
+          </View>
+
+          {rateMenu ? (
+            <View style={styles.rateMenu}>
+              {RATE_OPTIONS.map((value) => (
+                <Pressable key={value} onPress={() => changeRate(value)} style={[styles.rateItem, value === rate && styles.rateItemOn]}>
+                  <Display size={16} style={{ color: value === rate ? colors.accentInk : colors.text }}>
+                    {value}x
+                  </Display>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+        </SafeAreaView>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * 播放失败的提示。浏览器的 <video> 不能带鉴权头，这是网页调试时最常见的原因。
+ */
+function describePlaybackError(message: string | undefined, headers: Record<string, string>): string {
+  // 网页 + 需要鉴权
+  if (Platform.OS === 'web' && headers.Authorization) {
+    return '浏览器播放视频时无法携带 WebDAV 密码。网页调试请让服务器对媒体文件允许匿名读取，App 内不受影响。';
+  }
+
+  return message ?? '可能是编码不受支持或网络中断';
+}
+
+/**
+ * 进度条：点按跳转。
+ */
+function SeekBar({ ratio, buffered, onSeek }: { ratio: number; buffered: number; onSeek: (ratio: number) => void }) {
+  const [barWidth, setBarWidth] = useState(1);
+
+  return (
+    <Pressable
+      style={styles.seekHit}
+      onLayout={(event) => setBarWidth(event.nativeEvent.layout.width || 1)}
+      onPress={(event) => onSeek(Math.max(0, Math.min(1, event.nativeEvent.locationX / barWidth)))}>
+      <View style={styles.seekTrack}>
+        <View style={[styles.seekBuffered, { width: `${Math.min(1, buffered) * 100}%` }]} />
+        <View style={[styles.seekFill, { width: `${ratio * 100}%` }]} />
+      </View>
+      <View style={[styles.seekThumb, { left: `${ratio * 100}%` }]} />
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: '#000' },
+  center: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center' },
+  spinner: { paddingHorizontal: space.lg, paddingVertical: space.sm, borderRadius: 999, backgroundColor: colors.scrim },
+  hud: { minWidth: 180, alignItems: 'center', gap: space.sm, padding: space.lg, borderRadius: 14, backgroundColor: colors.scrim },
+  hudTrack: { width: 140, height: 3, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.2)' },
+  hudFill: { height: 3, borderRadius: 2, backgroundColor: colors.accent },
+  failure: { backgroundColor: '#000', justifyContent: 'center' },
+  failureBack: { alignSelf: 'center', padding: space.lg },
+  topBar: { flexDirection: 'row', alignItems: 'center', gap: space.lg, paddingHorizontal: space.xl, paddingVertical: space.md, backgroundColor: 'rgba(0,0,0,0.45)' },
+  controls: { position: 'absolute', alignSelf: 'center', top: '50%', marginTop: -32, flexDirection: 'row', alignItems: 'center', gap: 56 },
+  playButton: { width: 64, height: 64, borderRadius: 32, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  bottomBar: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingHorizontal: space.xl, paddingVertical: space.md, backgroundColor: 'rgba(0,0,0,0.45)' },
+  seekHit: { flex: 1, height: 32, justifyContent: 'center' },
+  seekTrack: { height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.18)', overflow: 'hidden' },
+  seekBuffered: { position: 'absolute', top: 0, bottom: 0, left: 0, backgroundColor: 'rgba(255,255,255,0.3)' },
+  seekFill: { position: 'absolute', top: 0, bottom: 0, left: 0, backgroundColor: colors.accent },
+  seekThumb: { position: 'absolute', width: 14, height: 14, marginLeft: -7, borderRadius: 7, backgroundColor: colors.accent },
+  rateButton: { paddingHorizontal: space.md, paddingVertical: 4, borderRadius: 6, borderWidth: 1, borderColor: colors.line },
+  rateMenu: {
+    position: 'absolute',
+    right: space.xl,
+    bottom: 72,
+    padding: space.sm,
+    gap: 2,
+    borderRadius: 10,
+    backgroundColor: 'rgba(20,18,14,0.95)',
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  rateItem: { paddingHorizontal: space.xl, paddingVertical: space.sm, borderRadius: 6 },
+  rateItemOn: { backgroundColor: colors.accent },
+});
