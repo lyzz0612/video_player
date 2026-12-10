@@ -24,9 +24,9 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Display, EmptyState, Icon, Label } from '@/components/ui';
-import { formatClock, stripCode } from '@/core/format';
-import type { MediaFile } from '@/core/library';
-import { getClient, getLibrary, notifyLibraryChanged } from '@/services/library-store';
+import { formatClock, stripCode } from '@/backend/format';
+import type { MediaFile } from '@/backend/library';
+import { api, notifyLibraryChanged } from '@/api/client';
 import { readDuration, seekPlayer, setPlayerRate, setPlayerVolume } from '@/player/commands';
 import { RATE_OPTIONS, usePlayerSettings } from '@/services/settings';
 import { colors, space } from '@/theme';
@@ -35,7 +35,7 @@ const EDGE_GUARD = 28;
 const OSD_HIDE_MS = 3500;
 const SAVE_EVERY_MS = 10000;
 
-type Source = { uri: string; headers: Record<string, string>; title: string; media: MediaFile; startAt: number };
+type Source = { uri: string; headers?: Record<string, string>; title: string; media: MediaFile; startAt: number };
 
 export default function PlayerScreen() {
   const { mediaId, itemId } = useLocalSearchParams<{ mediaId: string; itemId: string }>();
@@ -67,27 +67,24 @@ export default function PlayerScreen() {
  * 查媒体文件、拼带鉴权的地址，并取续播位置（只有同一片源才续播）。
  */
 async function resolveSource(mediaId: number, itemId: number): Promise<Source> {
-  const library = await getLibrary();
-  const media = await library.getMedia(mediaId);
-  const item = await library.getItem(itemId);
+  const media = await api.getMedia(mediaId);
+  const item = await api.getItem(itemId);
 
   // 媒体不存在
   if (!media || !item) {
     throw new Error('片源不存在');
   }
 
-  const account = await library.getAccount(media.accountId);
+  const resolved = await api.resolveMedia(mediaId);
 
   // 视频源已删除
-  if (!account) {
+  if (!resolved) {
     throw new Error('视频源已删除');
   }
 
-  const { client } = await getClient(account);
-  const { uri, headers } = client.createSource(media.remotePath);
   const startAt = item.lastMediaId === media.id ? item.positionSec : 0;
 
-  return { uri, headers, title: `${item.code}  ${stripCode(item.title, item.code) ?? ''}`.trim(), media, startAt };
+  return { uri: resolved.uri, headers: resolved.headers, title: `${item.code}  ${stripCode(item.title, item.code) ?? ''}`.trim(), media, startAt };
 }
 
 function Player({ source, itemId }: { source: Source; itemId: number }) {
@@ -132,8 +129,8 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
       return;
     }
 
-    getLibrary()
-      .then((library) => library.saveProgress(itemId, source.media.id, position, total))
+    api
+      .saveProgress(itemId, source.media.id, position, total)
       .then(notifyLibraryChanged)
       .catch(() => undefined);
   };
@@ -177,7 +174,7 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
 
     // 解码或网络失败
     if (status === 'error') {
-      setFailure(describePlaybackError(playerError?.message, source.headers));
+      setFailure(describePlaybackError(playerError?.message));
     }
   });
 
@@ -191,7 +188,7 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
 
     const timer = setTimeout(() => {
       if (!player.playing && readDuration(player) === 0) {
-        setFailure(describePlaybackError(undefined, source.headers));
+        setFailure(describePlaybackError(undefined));
       }
     }, 20000);
 
@@ -514,12 +511,7 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
 /**
  * 播放失败的提示。浏览器的 <video> 不能带鉴权头，这是网页调试时最常见的原因。
  */
-function describePlaybackError(message: string | undefined, headers: Record<string, string>): string {
-  // 网页 + 需要鉴权
-  if (Platform.OS === 'web' && headers.Authorization) {
-    return '浏览器播放视频时无法携带 WebDAV 密码。网页调试请让服务器对媒体文件允许匿名读取，App 内不受影响。';
-  }
-
+function describePlaybackError(message: string | undefined): string {
   return message ?? '可能是编码不受支持或网络中断';
 }
 

@@ -7,8 +7,8 @@ import { FlatList, Pressable, StyleSheet, View } from 'react-native';
 
 import { FacetCard, useGridLayout } from '@/components/poster';
 import { Display, EmptyState, Label } from '@/components/ui';
-import type { Facet } from '@/core/library';
-import { getLibrary, useLibraryVersion } from '@/services/library-store';
+import type { Facet } from '@/backend/library';
+import { api, useLibraryVersion } from '@/api/client';
 import { colors, space } from '@/theme';
 
 type FacetKind = 'person' | 'tag' | 'collection';
@@ -25,10 +25,8 @@ export default function FacetListScreen() {
   const { columns, cardWidth } = useGridLayout(round ? 88 : 112);
 
   useEffect(() => {
-    getLibrary().then(async (library) => {
-      setFacets(await library.listFacets(kind, PAGE));
-      setTotal(await library.countFacets(kind));
-    });
+    api.listFacets(kind, PAGE).then(setFacets);
+    api.countFacets(kind).then(setTotal);
   }, [kind, version]);
 
   const loadMore = () => {
@@ -37,9 +35,7 @@ export default function FacetListScreen() {
       return;
     }
 
-    getLibrary()
-      .then((library) => library.listFacets(kind, PAGE, facets.length))
-      .then((page) => setFacets((previous) => [...(previous ?? []), ...page]));
+    api.listFacets(kind, PAGE, facets.length).then((page) => setFacets((previous) => [...(previous ?? []), ...page]));
   };
 
   const open = (facet: Facet) => router.push({ pathname: '/browse/[kind]', params: { kind, id: String(facet.id) } });

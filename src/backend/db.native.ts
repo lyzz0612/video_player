@@ -3,7 +3,7 @@
  */
 import * as SQLite from 'expo-sqlite';
 
-import type { SqlDriver, SqlValue } from './driver';
+import type { SqlDriver, SqlValue } from './db';
 
 /**
  * 打开（或创建）应用数据库。

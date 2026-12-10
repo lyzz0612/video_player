@@ -8,15 +8,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { RemoteImage } from '@/components/poster';
 import { Button, Chip, Display, EmptyState, Icon, Label } from '@/components/ui';
-import { formatClock, stripCode } from '@/core/format';
-import type { MediaFile } from '@/core/library';
-import { formatBytes } from '@/core/update';
-import { getLibrary, notifyLibraryChanged, useLibraryQuery } from '@/services/library-store';
+import { formatClock, stripCode } from '@/backend/format';
+import type { MediaFile } from '@/backend/library';
+import { formatBytes } from '@/backend/update';
+import { api, notifyLibraryChanged, useLibraryQuery } from '@/api/client';
 import { colors, POSTER_RATIO, radius, space } from '@/theme';
 
 export default function ItemScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { data: item, loading } = useLibraryQuery((library) => library.getItem(Number(id)), [id]);
+  const { data: item, loading } = useLibraryQuery(() => api.getItem(Number(id)), [id]);
   const [pickedMediaId, setMediaId] = useState<number | null>(null);
   const [plotOpen, setPlotOpen] = useState(false);
   const { width } = useWindowDimensions();
@@ -47,9 +47,7 @@ export default function ItemScreen() {
   };
 
   const toggleFavorite = async () => {
-    const library = await getLibrary();
-
-    await library.toggleFavorite(item.id);
+    await api.toggleFavorite(item.id);
     notifyLibraryChanged();
   };
 

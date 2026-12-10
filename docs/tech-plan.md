@@ -34,24 +34,21 @@
 
 ## 2. 架构
 
+一份业务代码（`src/backend`），两种宿主，由 Metro 按平台选文件：
+
 ```
-┌──────────────────────────────┐
-│ UI（React Native 组件）        │  海报墙 / 详情 / 演员 / 播放 OSD / 手势
-└──────────────┬───────────────┘
-               │ 同进程调用
-┌──────────────▼───────────────┐
-│ core（TypeScript）            │  扫描 · NFO · 番号 · 索引 · 查询
-│ SQLite：op-sqlite（原生直连）  │
-│ HTTP：fetch（原生网络，无 CORS）│
-└──────────────────────────────┘
+src/backend/          纯 TS：扫描、NFO、番号、库、SQL
+src/api/client.{native,web}.ts
+   ├─ native（APK）：同进程调用 backend + expo-sqlite，零网络
+   └─ web（浏览器）：POST /api/rpc → dev-server（Node + node:sqlite）
+dev-server.ts         仅开发用的本地服务器，不打包
 ```
 
-两个宿主：
+- **App**：core、SQLite、扫描全在进程内；网络只用于访问 WebDAV 本身。
+- **网页版（开发）**：core 跑在 dev-server，浏览器只有界面。因此 WebDAV 不需要开 CORS，密码也不进浏览器；视频与图片经 `/api/media/:accountId` 代理（补鉴权头、透传 Range）。
+- **打包**：`client.web.ts` 不进 APK。实测 android 包内搜不到 `/api/rpc`。
 
-- **App**：JS 线程跑 core，本地 SQLite，完全离线可用。
-- **网页版**：core 跑在 Node 服务端，浏览器只是客户端。同一套 UI 代码。
-
-播放器始终是原生的：`expo-video`（Android 走 ExoPlayer，iOS 走 AVPlayer），OSD 与手势用 RN 组件画在上面。
+播放器始终是原生：`expo-video`（Android 走 ExoPlayer，iOS 走 AVPlayer），OSD 与手势用 RN 组件画在上面。
 
 ---
 
@@ -65,7 +62,7 @@
 | 播放器 | `expo-video`（Android 底层 Media3 ExoPlayer） | 已实现，替换了原建议的 `react-native-video`：随 SDK 版本对齐 |
 | 手势 | `react-native-gesture-handler` v3 hooks | 已实现（建议项） |
 | 网页版 | 同一套 RN 代码编成 web（react-native-web） | 已实现，当前只用于开发调试 |
-| 服务端 | Node + core | 未做；core 已能在 Node 里跑（node:sqlite 驱动用于单测） |
+| 服务端 | dev-server.ts（Node 22+，tsx 运行） | 已实现，仅开发用 |
 | 分发 | R2（`https://r2.skyup.top`） | 已定 |
 | 密钥 | Secret Gate（组 `android/jks`、`cf/r2`） | 已定 |
 | 包体积 | arm64 单架构 | 建议；本机 release 实测 36.6 MB |
@@ -242,6 +239,7 @@ repo/
 | M0 脚手架 | 完成 | Expo SDK 58，三个底部 tab，浏览器可跑 |
 | M1 视频源 | 完成（WebDAV） | 增删改、测试连接、密码进系统安全存储；Jellyfin 只有入口 |
 | M2 扫描 + 库 | 完成 | 番号识别、NFO、海报配对、增量扫描、missing 标记 |
+| 架构分层 | 完成 | backend 纯 TS + src/api/client.{native,web}.ts 平台分离；android 包实测不含 HTTP 客户端 |
 | M3 详情 + 播放 | 完成，未上真机 | 片源选择、手势、倍速、进度、续播；浏览器验证过 |
 | M4 浏览维度 | 完成 | 继续观看 / 合集 / 演员 / 标签 / 收藏 / 搜索 |
 | M5 打包 + 自更新 | 代码完成，未跑 CI | 本机 release 构建通过（arm64 36.6 MB）；workflow 还没在 GitHub 上跑过 |

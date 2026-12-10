@@ -1,9 +1,9 @@
 /**
- * 播放与更新相关的用户设置，存在库的 setting 表里。
+ * 播放相关设置，存在库的 setting 表里。App 内是本地 SQLite，浏览器版存在服务端。
  */
 import { useEffect, useState } from 'react';
 
-import { getLibrary, useLibraryVersion, notifyLibraryChanged } from './library-store';
+import { api, notifyLibraryChanged, useLibraryVersion } from '@/api/client';
 
 export type PlayerSettings = {
   /** OSD 快进 / 快退步长（秒） */
@@ -34,8 +34,7 @@ const KEY = 'player_settings';
  * 读取播放设置，缺省项用默认值补齐。
  */
 export async function loadPlayerSettings(): Promise<PlayerSettings> {
-  const library = await getLibrary();
-  const raw = await library.getSetting(KEY);
+  const raw = await api.getSetting(KEY);
 
   try {
     return { ...DEFAULT_PLAYER_SETTINGS, ...(raw ? (JSON.parse(raw) as Partial<PlayerSettings>) : {}) };
@@ -49,10 +48,9 @@ export async function loadPlayerSettings(): Promise<PlayerSettings> {
  * 修改部分播放设置。
  */
 export async function updatePlayerSettings(patch: Partial<PlayerSettings>): Promise<void> {
-  const library = await getLibrary();
   const next = { ...(await loadPlayerSettings()), ...patch };
 
-  await library.setSetting(KEY, JSON.stringify(next));
+  await api.setSetting(KEY, JSON.stringify(next));
   notifyLibraryChanged();
 }
 
@@ -64,7 +62,13 @@ export function usePlayerSettings(): PlayerSettings {
   const [settings, setSettings] = useState(DEFAULT_PLAYER_SETTINGS);
 
   useEffect(() => {
-    loadPlayerSettings().then(setSettings);
+    let cancelled = false;
+
+    loadPlayerSettings().then((loaded) => !cancelled && setSettings(loaded));
+
+    return () => {
+      cancelled = true;
+    };
   }, [version]);
 
   return settings;

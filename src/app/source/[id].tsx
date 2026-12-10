@@ -6,11 +6,11 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Alert, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
+import { api, notifyLibraryChanged } from '@/api/client';
+import type { Account } from '@/api/library-api';
+import { runScan } from '@/api/scan';
+import { DavError } from '@/backend/webdav';
 import { Button, Card, Chip, Display, Label } from '@/components/ui';
-import type { Account } from '@/core/library';
-import { DavClient, DavError } from '@/core/webdav';
-import { loadSecret, saveSecret } from '@/services/credentials';
-import { forgetClient, getLibrary, notifyLibraryChanged, startScan } from '@/services/library-store';
 import { colors, fonts, radius, space } from '@/theme';
 
 type Form = { kind: Account['kind']; name: string; baseUrl: string; username: string; password: string; roots: string };
@@ -27,16 +27,14 @@ export default function SourceEditor() {
   useEffect(() => {
     // 编辑：回填已有配置
     if (!isNew) {
-      getLibrary().then(async (library) => {
-        const account = await library.getAccount(Number(id));
-
+      api.getAccount(Number(id)).then((account) => {
         if (account) {
           setForm({
             kind: account.kind,
             name: account.name,
             baseUrl: account.baseUrl,
             username: account.username,
-            password: await loadSecret(account.id),
+            password: '',
             roots: account.roots.join('\n'),
           });
         }
@@ -55,11 +53,14 @@ export default function SourceEditor() {
     setTest({ state: 'running' });
 
     try {
-      const client = new DavClient(form.baseUrl.trim(), { username: form.username, password: form.password });
-      const roots = parseRoots(form.roots);
-      const counts = await Promise.all(roots.map((root) => client.testConnection(root)));
+      const count = await api.testConnection({
+        baseUrl: form.baseUrl.trim(),
+        username: form.username,
+        password: form.password,
+        roots: parseRoots(form.roots),
+      });
 
-      setTest({ state: 'ok', message: `连接成功，扫描根下共 ${counts.reduce((sum, count) => sum + count, 0)} 项` });
+      setTest({ state: 'ok', message: `连接成功，扫描根下共 ${count} 项` });
     } catch (error) {
       setTest({ state: 'fail', message: describeError(error) });
     }
@@ -69,24 +70,23 @@ export default function SourceEditor() {
     setSaving(true);
 
     try {
-      const library = await getLibrary();
-      const accountId = await library.saveAccount({
+      const accountId = await api.saveAccount({
         id: isNew ? undefined : Number(id),
         kind: form.kind,
         name: form.name.trim() || new URL(form.baseUrl.trim()).host,
         baseUrl: form.baseUrl.trim().replace(/\/+$/, ''),
         username: form.username.trim(),
         roots: parseRoots(form.roots),
+        // 编辑时留空表示不改密码
+        password: form.password === '' && !isNew ? undefined : form.password,
       });
 
-      await saveSecret(accountId, form.password);
-      forgetClient(accountId);
       notifyLibraryChanged();
       router.back();
 
       // 保存后立即扫描（后台进行，进度在视频页与视频源页显示）
       if (scanAfter) {
-        startScan(accountId).catch(() => undefined);
+        runScan(accountId);
       }
     } finally {
       setSaving(false);
@@ -95,11 +95,7 @@ export default function SourceEditor() {
 
   const remove = () => {
     const confirmDelete = async () => {
-      const library = await getLibrary();
-
-      await library.deleteAccount(Number(id));
-      await saveSecret(Number(id), '');
-      forgetClient(Number(id));
+      await api.deleteAccount(Number(id));
       notifyLibraryChanged();
       router.back();
     };

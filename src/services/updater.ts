@@ -7,7 +7,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { startActivityAsync } from 'expo-intent-launcher';
 import { Platform } from 'react-native';
 
-import { hasNewerVersion, parseManifest, UPDATE_MANIFEST_URL, type UpdateManifest } from '@/core/update';
+import { hasNewerVersion, parseManifest, UPDATE_MANIFEST_URL, type UpdateManifest } from '@/backend/update';
 
 export const UPDATE_SUPPORTED = Platform.OS === 'android';
 

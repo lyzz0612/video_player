@@ -7,9 +7,9 @@ import { useEffect, useState } from 'react';
 
 import { PosterGrid } from '@/components/poster';
 import { EmptyState } from '@/components/ui';
-import type { ItemFilter } from '@/core/library';
+import type { ItemFilter } from '@/backend/library';
 import { usePagedItems } from '@/hooks/use-paged-items';
-import { getLibrary } from '@/services/library-store';
+import { api } from '@/api/client';
 
 const TITLES: Record<string, string> = {
   all: '全部作品',
@@ -42,9 +42,7 @@ export default function BrowseScreen() {
       const facetKind = filter.kind;
       const facetId = filter.id;
 
-      getLibrary()
-        .then((library) => library.getFacetName(facetKind, facetId))
-        .then(setFacetName);
+      api.getFacetName(facetKind, facetId).then(setFacetName);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, id]);

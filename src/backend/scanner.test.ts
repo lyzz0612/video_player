@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { openNodeDriver } from '../db/node-driver';
+import { openNodeDriver } from './db.node';
 import { Library } from './library';
 import { scanAccount } from './scanner';
 import { buildUrl, DavClient } from './webdav';

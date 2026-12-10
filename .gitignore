@@ -1,6 +1,4 @@
-# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
-
-# dependencies
+# 依赖
 node_modules/
 
 # Expo
@@ -9,7 +7,9 @@ dist/
 web-build/
 expo-env.d.ts
 
-# Native
+# 原生工程由 prebuild 生成，不入库
+/ios
+/android
 .kotlin/
 *.orig.*
 *.jks
@@ -21,10 +21,7 @@ expo-env.d.ts
 # Metro
 .metro-health-check*
 
-# 本地临时产物（截图、浏览器 profile）
-.tmp/
-
-# debug
+# 调试
 npm-debug.*
 yarn-debug.*
 yarn-error.*
@@ -33,17 +30,17 @@ yarn-error.*
 .DS_Store
 *.pem
 
-# local env files
+# 本地环境
 .env*.local
+.env
 
-# typescript
+# TypeScript
 *.tsbuildinfo
 
-example
+# dev-server 的库与凭据
+data/
+dev-server.log
 
-# generated native folders
-/ios
-/android
-
-# 本地端到端截图
+# 端到端测试的截图与素材
 .e2e/
+e2e/node_modules/

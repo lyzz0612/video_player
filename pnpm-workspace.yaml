@@ -1,2 +1,7 @@
-# React Native 的原生构建（CMake / Gradle）在 Windows 上不认 pnpm 的符号链接布局，用平铺 node_modules
 nodeLinker: hoisted
+
+# React Native 原生构建（CMake / Gradle）在 Windows 上不认符号链接布局，用平铺 node_modules
+
+# pnpm 12 默认不跑依赖的构建脚本，tsx 依赖 esbuild，需要放行
+allowBuilds:
+  esbuild: true

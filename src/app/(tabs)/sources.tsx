@@ -6,13 +6,14 @@ import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Button, Display, EmptyState, Icon, Label } from '@/components/ui';
-import { formatRelative } from '@/core/format';
-import type { Account } from '@/core/library';
-import { cancelScan, startScan, useLibraryQuery, useScanState } from '@/services/library-store';
+import type { Account } from '@/api/library-api';
+import { formatRelative } from '@/backend/format';
+import { api, useLibraryQuery, useScanState } from '@/api/client';
+import { runScan } from '@/api/scan';
 import { colors, radius, space } from '@/theme';
 
 export default function SourcesScreen() {
-  const { data: accounts } = useLibraryQuery((library) => library.listAccounts(), []);
+  const { data: accounts } = useLibraryQuery(() => api.listAccounts(), []);
   const addSource = () => router.push({ pathname: '/source/[id]', params: { id: 'new' } });
 
   return (
@@ -92,9 +93,9 @@ function SourceRow({ account }: { account: Account }) {
 
       <View style={styles.cardActions}>
         {scanning ? (
-          <Button label="取消扫描" variant="ghost" icon="close" onPress={cancelScan} />
+          <Button label="取消扫描" variant="ghost" icon="close" onPress={() => api.cancelScan()} />
         ) : (
-          <Button label="扫描" variant="ghost" icon="refresh" disabled={busyElsewhere} onPress={() => startScan(account.id).catch(() => undefined)} />
+          <Button label="扫描" variant="ghost" icon="refresh" disabled={busyElsewhere} onPress={() => runScan(account.id)} />
         )}
       </View>
     </Pressable>

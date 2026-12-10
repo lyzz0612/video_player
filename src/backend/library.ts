@@ -2,8 +2,8 @@
  * 本地媒体库：作品、媒体文件、演员、标签、合集、用户状态的读写。
  * 元数据以本地库为准：导入只填空字段，不覆盖已有值（包括手工改过的）。
  */
-import type { SqlDriver, SqlValue } from '../db/driver';
-import { SCHEMA_SQL, SCHEMA_VERSION } from '../db/schema';
+import type { SqlDriver, SqlValue } from './db';
+import { SCHEMA_SQL, SCHEMA_VERSION } from './schema';
 import type { NfoData } from './nfo';
 
 export type Account = {

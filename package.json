@@ -40,17 +40,18 @@
     "eslint": "^9.39.5",
     "eslint-config-expo": "~58.0.4",
     "typescript": "~6.0.3",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "tsx": "^4.20.6"
   },
   "scripts": {
     "start": "expo start",
     "web": "expo start --web",
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "dev:webdav": "node scripts/dev-webdav.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "dev:server": "tsx dev-server.ts"
   },
   "private": true
 }

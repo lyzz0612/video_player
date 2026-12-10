@@ -4,8 +4,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import type { ItemCard, ItemFilter } from '@/core/library';
-import { getLibrary, useLibraryVersion } from '@/services/library-store';
+import { api, useLibraryVersion } from '@/api/client';
+import type { ItemCard, ItemFilter } from '@/api/library-api';
 
 const PAGE_SIZE = 60;
 
@@ -26,9 +26,7 @@ export function usePagedItems(filter: ItemFilter | null) {
       return;
     }
 
-    getLibrary().then(async (library) => {
-      const [items, total] = await Promise.all([library.listItems(filter, PAGE_SIZE, 0), library.countItems(filter)]);
-
+    Promise.all([api.listItems(filter, PAGE_SIZE, 0), api.countItems(filter)]).then(([items, total]) => {
       // 过期结果
       if (!cancelled) {
         setState({ token, items, total, done: items.length < PAGE_SIZE });
@@ -51,8 +49,8 @@ export function usePagedItems(filter: ItemFilter | null) {
     }
 
     loadingMore.current = true;
-    getLibrary()
-      .then((library) => library.listItems(filter, PAGE_SIZE, current.items.length))
+    api
+      .listItems(filter, PAGE_SIZE, current.items.length)
       .then((page) => {
         setState((previous) =>
           previous && previous.token === token ? { ...previous, items: [...previous.items, ...page], done: page.length < PAGE_SIZE } : previous,

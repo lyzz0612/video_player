@@ -6,26 +6,25 @@ import { router } from 'expo-router';
 import { memo } from 'react';
 import { FlatList, Pressable, StyleSheet, useWindowDimensions, View, type ListRenderItem } from 'react-native';
 
-import { stripCode } from '@/core/format';
-import type { Facet, ItemCard } from '@/core/library';
-import { useAuthHeaders } from '@/services/library-store';
-import { colors, fonts, POSTER_RATIO, radius, space } from '@/theme';
+import { useImageSource } from '@/api/client';
+import type { Facet, ItemCard } from '@/api/library-api';
+import { stripCode } from '@/backend/format';
+import { colors, POSTER_RATIO, radius, space } from '@/theme';
 
 import { Display, Icon, Label } from './ui';
 
 /**
- * 带鉴权头的远端图片；地址为空时显示占位。
+ * 远端海报。地址来源由平台决定：App 带鉴权头直连，浏览器走服务端代理。
  */
 export function RemoteImage({ uri, accountId, fallback, style }: { uri: string | null; accountId: number | null; fallback: string; style: object }) {
-  const headers = useAuthHeaders(uri ? accountId : null);
-  const waiting = uri != null && accountId != null && headers === undefined;
+  const source = useImageSource(uri, accountId);
 
-  // 没有图片地址
-  if (!uri || waiting) {
+  // 没有地址或还在解析
+  if (!source) {
     return <Placeholder text={fallback} style={style} />;
   }
 
-  return <Image source={{ uri, headers }} style={style} contentFit="cover" transition={160} recyclingKey={uri} cachePolicy="disk" />;
+  return <Image source={source} style={style} contentFit="cover" transition={160} recyclingKey={source.uri} cachePolicy="disk" />;
 }
 
 /**
@@ -174,5 +173,3 @@ const styles = StyleSheet.create({
   progressTrack: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 3, backgroundColor: 'rgba(255,255,255,0.18)' },
   progressFill: { height: 3, backgroundColor: colors.accent },
 });
-
-export const posterFonts = fonts;

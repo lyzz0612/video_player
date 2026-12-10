@@ -6,7 +6,7 @@ import { useRef, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { Button, Card, Display, Label } from '@/components/ui';
-import { formatBytes, UPDATE_MANIFEST_URL, type UpdateManifest } from '@/core/update';
+import { formatBytes, UPDATE_MANIFEST_URL, type UpdateManifest } from '@/backend/update';
 import { checkForUpdate, downloadUpdate, getCurrentVersionCode, getCurrentVersionName, installUpdate, UPDATE_SUPPORTED } from '@/services/updater';
 import { colors, space } from '@/theme';
 

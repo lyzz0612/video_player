@@ -2,73 +2,82 @@
 
 直接读 WebDAV 的 Android 影视库播放器。扫描远端目录里的视频、Kodi NFO 与封面，按番号建立本地媒体库；元数据以本地库为准，播放时直连 WebDAV。
 
-技术栈：Expo SDK 58 / React Native 0.88 / expo-router / expo-sqlite / expo-video（Android 底层 Media3 ExoPlayer）。数据层、扫描、数据库全部是 TypeScript。
+技术栈：Expo SDK 58 / React Native 0.88 / expo-router / expo-sqlite / expo-video（Android 底层 Media3 ExoPlayer）。业务、解析、数据库全是 TypeScript，一份代码两种宿主。
 
-设计文档见 [docs/tech-plan.md](docs/tech-plan.md) 与 [docs/ui-spec.md](docs/ui-spec.md)。
+设计文档：[docs/tech-plan.md](docs/tech-plan.md)、[docs/ui-spec.md](docs/ui-spec.md)。
 
-## 目录
+## 结构
 
 ```
-src/
-├─ core/        纯逻辑，不依赖 React Native，可在 Node 里单测
-│  ├─ code.ts       番号识别与修饰词（中字 / 无码 / 4K / 分段）
-│  ├─ nfo.ts        Kodi NFO 解析
-│  ├─ webdav.ts     PROPFIND / GET / 鉴权头
-│  ├─ scanner.ts    增量扫描（etag 跳过未变文件，消失的文件标 missing）
-│  ├─ library.ts    本地库读写与查询（导入只填空字段）
-│  └─ update.ts     自更新清单解析与版本比较
-├─ db/          SQL 驱动接口 + expo-sqlite / node:sqlite 两个实现 + 表结构
-├─ services/    App 侧：库单例、凭据（系统安全存储）、扫描任务、设置、自更新
-├─ player/      播放器命令封装
-├─ components/  界面组件
-└─ app/         expo-router 页面
-scripts/
-├─ dev-webdav.mjs            本地调试用 WebDAV（带样例片库）
-└─ patch-android-signing.mjs CI 里给 prebuild 产物注入发布签名
+src/backend/            纯 TS，不 import React / RN / Expo
+├─ service.ts           业务入口：组装库 + 扫描 + 凭据 + 远端访问
+├─ library.ts           本地库读写与查询（导入只填空字段）
+├─ scanner.ts           增量扫描（etag 跳过、消失标 missing）
+├─ code.ts              番号识别与修饰词（中字 / 无码 / 4K / 分段）
+├─ nfo.ts               Kodi NFO 解析
+├─ webdav.ts            PROPFIND / GET / 鉴权头
+├─ db.ts                数据库接口 + 表结构
+├─ db.native.ts         expo-sqlite 驱动（APK）
+└─ db.node.ts           node:sqlite 驱动（开发服务器 / 单测）
+
+src/api/                通信适配层，UI 只 import 这一个口
+├─ client.ts            兜底转发（给 tsc 与测试）
+├─ client.native.ts     APK：直接调用 backend/service，同进程，零网络
+├─ client.web.ts        浏览器：POST /api/rpc 到本地测试服务器
+├─ hooks.ts             库版本通知、查询 hook、扫描进度、图片地址解析
+└─ scan.ts              起一次扫描并广播进度
+
+src/app/                页面（expo-router）
+dev-server.ts           仅开发用的本地测试服务器，不打包进 APK
 ```
+
+**关键点**：`client.web.ts` 只用相对路径 `/api/*`，由 Metro 开发服务器转发到 `dev-server.ts`。
+所以浏览器里没有库、没有密码，WebDAV 请求由 Node 发出——对方不需要允许跨域。
+打 APK 时 Metro 只挑 `client.native.ts`，HTTP 客户端不在包里（可用下方命令验证）。
 
 ## 开发
 
-```bash
+```powershell
 pnpm install
-pnpm test          # core 单测（vitest + node:sqlite）
-pnpm typecheck
-pnpm lint
+.\dev.bat          # 双击也行：起 dev-server + 网页界面 + 打开浏览器
 ```
 
-### 在浏览器里跑界面
+或手动两个终端：
 
-```bash
-pnpm dev:webdav    # 另开一个终端：http://localhost:8090/dav  用户 dev  密码 dev
-pnpm web           # http://localhost:8081
+```powershell
+pnpm dev:server    # http://localhost:8099，core + node:sqlite，数据在 data/
+pnpm web           # http://localhost:8081，/api 转发到 8099
 ```
 
-进「视频源 → 添加」，地址填 `http://localhost:8090/dav`，扫描根填 `/dav/影片`，保存后会扫出约 40 部样例。
-
-浏览器里的限制（App 内都没有）：
-
-- WebDAV 服务器要允许跨域（CORS），调试服务器已经放开。
-- `<video>` 和 `<img>` 不能带 Basic 鉴权头，调试服务器对 GET 放行匿名读取。
-- 密码在网页版里存在 localStorage，只用于本机调试。
-- 播放视频：调试服务器默认 302 到公开测试片；网络访问不了时设环境变量 `DEV_VIDEO=<本地 mp4/webm 路径>`。
-
-### 真机 / 模拟器
-
-```bash
-pnpm android       # expo run:android，需要 Android SDK 与 JDK 17
-```
-
-Windows 本机构建 release 包时，SDK 自带的 CMake 3.22 在 React Native 原生模块的深目录上会报 `ninja: error: mkdir(...): No such file or directory`。解决办法：
-
-1. 装新版 CMake：`sdkmanager "cmake;4.1.2"`
-2. prebuild 之后在 `android/local.properties` 加一行 `cmake.dir=D\:\\Android\\sdk\\cmake\\4.1.2`
-3. 构建时带上 `-Pandroid.cmake.version=4.1.2`
-
-CI（Linux）没有这个问题。本机实测：arm64 release 包 36.6 MB。
+`pnpm test` / `pnpm typecheck` / `pnpm lint`。
 
 ### 用真实视频测试
 
-见 [e2e/README.md](e2e/README.md)：下载公开测试视频，生成带 NFO 与海报的片库，用 dufs 当 WebDAV 服务器，Chrome 跑扫描、播放、横滑 seek、进度保存等 14 项检查。
+见 [e2e/README.md](e2e/README.md)：下载公开测试视频、生成带 NFO 与海报的片库、用 dufs 当 WebDAV、Chrome 跑 14 项检查（识别、分段、修饰词、四种格式播放、横滑 seek、进度保存、设置二级页）。
+
+### 真机 / 模拟器
+
+```powershell
+pnpm android       # 需要 Android SDK 与 JDK 17
+```
+
+Windows 上 release 构建要换 CMake（SDK 自带 3.22 在 RN 原生模块上报 `ninja: error: mkdir ...`）：
+
+1. `sdkmanager "cmake;4.1.2"`
+2. prebuild 后往 `android/local.properties` 加 `cmake.dir=D\:\\Android\\sdk\\cmake\\4.1.2`
+3. 构建时带 `-Pandroid.cmake.version=4.1.2`
+
+实测 arm64 release 包 36.6 MB。
+
+## 验证「HTTP 客户端没有进包」
+
+```powershell
+npx expo export:embed --platform android --dev false --entry-file node_modules/expo-router/entry.js --bundle-output $env:TEMP\a.js
+npx expo export:embed --platform web    --dev false --entry-file node_modules/expo-router/entry.js --bundle-output $env:TEMP\w.js
+```
+
+android 包里搜不到 `/api/rpc` 与 `/api/media/`、能搜到 `openExpoDriver`；
+web 包里正好相反。
 
 ## 发版
 
@@ -79,8 +88,8 @@ push 到 `master` 自动发版（`.github/workflows/release.yml`）：
 3. `expo prebuild` → 注入签名 → `assembleRelease`（只出 arm64）。
 4. 先传 APK，再传 `latest.json` 到 R2，最后打 tag。
 
-更新地址：`https://r2.skyup.top/video-player/android/latest.json`。App 在「设置 → 检查更新」里比较 versionCode，下载后校验 sha256 再拉起系统安装器。
+更新地址：`https://r2.skyup.top/video-player/android/latest.json`。App 在「设置 → 关于」里比较 versionCode，下载后校验 sha256 再拉起系统安装器。
 
-首次接入：仓库身份会被 Secret Gate 自动登记为 guest，第一次运行会在拉密钥那步失败。到后台把 `lyzz0612/video_player` 提级为 normal、授权 `android/jks` 与 `cf/r2` 两个组后重跑。
+首次接入：仓库身份会被 Secret Gate 自动登记为 guest，第一次运行会在拉密钥那步失败。到后台把 `lyzz0612/video_player` 提级为 normal、授权 `android/jks` 与 `cf/r2` 后重跑。
 
 **签名 keystore 不能更换。** 换了之后新包无法覆盖安装，只能卸载重装，本地库、收藏与进度都会丢失。

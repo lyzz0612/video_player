@@ -8,9 +8,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { FacetCard, PosterCard, PosterGrid, useGridLayout } from '@/components/poster';
 import { Button, Display, EmptyState, Icon, Label, SectionHeader } from '@/components/ui';
-import type { Facet, ItemCard, ItemFilter } from '@/core/library';
+import { api, useLibraryQuery, useScanState } from '@/api/client';
+import type { Facet, ItemCard, ItemFilter } from '@/api/library-api';
 import { usePagedItems } from '@/hooks/use-paged-items';
-import { useLibraryQuery, useScanState } from '@/services/library-store';
 import { colors, space } from '@/theme';
 
 type Segment = 'all' | 'recent' | 'favorite';
@@ -104,14 +104,14 @@ type HomeData = {
  */
 function HomeView() {
   const { data, loading } = useLibraryQuery<HomeData>(
-    async (library) => ({
-      total: await library.countItems({ kind: 'all' }),
-      accounts: (await library.listAccounts()).length,
-      continueItems: await library.listItems({ kind: 'continue' }, 12),
-      collections: await library.listFacets('collection', 12),
-      people: await library.listFacets('person', 16),
-      tags: await library.listFacets('tag', 20),
-      recent: await library.listItems({ kind: 'recent' }, 12),
+    async () => ({
+      total: await api.countItems({ kind: 'all' }),
+      accounts: (await api.listAccounts()).length,
+      continueItems: await api.listItems({ kind: 'continue' }, 12),
+      collections: await api.listFacets('collection', 12),
+      people: await api.listFacets('person', 16),
+      tags: await api.listFacets('tag', 20),
+      recent: await api.listItems({ kind: 'recent' }, 12),
     }),
     [],
   );

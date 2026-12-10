@@ -3,7 +3,7 @@
  */
 import { DatabaseSync } from 'node:sqlite';
 
-import type { SqlDriver, SqlValue } from './driver';
+import type { SqlDriver, SqlValue } from './db';
 
 /**
  * 打开数据库文件；传 ':memory:' 得到内存库。
