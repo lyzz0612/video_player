@@ -8,8 +8,15 @@ import type { VideoPlayer } from 'expo-video';
  * 跳到指定秒数，限制在 [0, 时长]。返回实际目标。
  */
 export function seekPlayer(player: VideoPlayer, seconds: number): number {
+  // 时长可能还没读到或为流式的 Infinity
   const duration = Number.isFinite(player.duration) && player.duration > 0 ? player.duration : Number.MAX_SAFE_INTEGER;
-  const target = Math.max(0, Math.min(duration, seconds));
+  // 非有限值（NaN / Infinity）直接忽略：Web 的 <video> 收到会抛 TypeError
+  const target = Number.isFinite(seconds) ? Math.max(0, Math.min(duration, seconds)) : player.currentTime;
+
+  // 目标与当前位置相差极小就不动，避免无谓的重新缓冲
+  if (Math.abs(target - player.currentTime) < 0.05) {
+    return player.currentTime;
+  }
 
   player.currentTime = target;
 

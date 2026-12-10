@@ -22,9 +22,10 @@ export function formatClock(seconds: number): string {
 
 /**
  * 标题常以番号开头（「SSIS-001 标题」），卡片上番号已单独显示，去掉重复前缀。
+ * 去掉之后什么都不剩（或本来就没有标题）时返回 null，调用方就不显示标题行，而不是显示“未命名”。
  */
 export function stripCode(title: string | null, code: string): string | null {
-  // 没有标题
+  // 没有标题（没 NFO 或 NFO 没写 title）
   if (!title) {
     return null;
   }
@@ -32,7 +33,7 @@ export function stripCode(title: string | null, code: string): string | null {
   const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('-', '[-_ ]?');
   const stripped = title.replace(new RegExp(`^\\s*\\[?${escaped}\\]?[\\s:：-]*`, 'i'), '').trim();
 
-  return stripped || title;
+  return stripped || null;
 }
 
 /**

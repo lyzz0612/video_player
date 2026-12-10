@@ -69,9 +69,12 @@ export default function ItemScreen() {
               {item.code}
             </Display>
           </View>
-          <Label size={17} weight="600" numberOfLines={4} style={{ lineHeight: 23 }}>
-            {stripCode(item.title, item.code) ?? '未命名'}
-          </Label>
+          {/* 没有标题时只显示上面的番号，不写“未命名” */}
+          {stripCode(item.title, item.code) ? (
+            <Label size={17} weight="600" numberOfLines={4} style={{ lineHeight: 23 }}>
+              {stripCode(item.title, item.code)}
+            </Label>
+          ) : null}
           {meta ? (
             <Label tone="dim" size={12}>
               {meta}

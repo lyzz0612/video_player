@@ -2,26 +2,28 @@
 
 用公开测试视频搭一个 Kodi 风格的片库目录，交给 [dufs](https://github.com/sigoden/dufs) 当 WebDAV 服务器，再用本机 Chrome 跑完整流程。
 
+测试跑在**独立实例**上（dev-server 8100 + `data-e2e/` + expo web 8082），不碰平时用的 `data/`。
+
 ## 准备（一次）
 
 ```powershell
 cd e2e
-npm install                                   # 只装 playwright-core，用本机 Chrome，不下载浏览器
-pwsh ./fetch-media.ps1 -Dir D:\vp-media      # 下载约 70MB 测试视频
-node make-library.mjs                         # 生成 D:\vp-library：番号目录、NFO、从视频截帧的海报与背景图
+npm install                                   # 只装 playwright-core，用本机 Chrome
+pwsh ./fetch-media.ps1 -Dir D:\vp-media       # 下载约 70MB 测试视频
+node make-library.mjs                         # 生成 D:\vp-library：番号目录、NFO、从视频截帧的海报
 ```
 
-dufs 从 GitHub Releases 下载单文件 exe 即可。
+dufs 从 GitHub Releases 下单个 exe 即可，放到 `D:\vp-tools\dufs.exe`。
 
 ## 运行
 
 ```powershell
-dufs D:\vp-library -p 8091 --enable-cors -a 'dev:dev@/:rw' -a '@/:ro'   # 终端 1
-pnpm web                                                                # 终端 2（仓库根目录）
-cd e2e; npm test                                                        # 终端 3
-```
+# 终端 1：常驻的测试片库
+D:\vp-tools\dufs.exe D:\vp-library -p 8091 --enable-cors -a 'dev:dev@/:rw' -a '@/:ro'
 
-`-a '@/:ro'` 让匿名用户可读：浏览器的 `<video>` / `<img>` 带不了 Basic 鉴权头，只在网页调试时需要。App 内请求都带鉴权头。
+# 终端 2：一套独立实例跑检查，结束后自动清理
+cd e2e; pwsh ./run.ps1
+```
 
 ## 覆盖的检查
 
@@ -37,4 +39,4 @@ cd e2e; npm test                                                        # 终端
 | 进度保存、继续观看行 | 播放后回详情页与首页 |
 | 设置二级页 | 播放设置改动后首页摘要更新 |
 
-浏览器里能播 HEVC 和 MKV 取决于本机 Chrome 的解码能力；真机上走 ExoPlayer，结论需要在设备上另测。
+浏览器里能播 HEVC 与 MKV 取决于本机 Chrome 的解码能力；真机上走 ExoPlayer，编码兼容性要另外测。

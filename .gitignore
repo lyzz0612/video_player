@@ -39,8 +39,9 @@ yarn-error.*
 
 # dev-server 的库与凭据
 data/
+data-e2e/
 dev-server.log
 
-# 端到端测试的截图与素材
+# 端到端测试的截图与依赖
 .e2e/
 e2e/node_modules/

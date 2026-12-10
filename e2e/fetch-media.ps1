@@ -1,4 +1,4 @@
-# 下载一批公开测试视频（H.264 / H.265 / MKV / WebM），供 make-library.mjs 搭片库。
+﻿# 下载一批公开测试视频（H.264 / H.265 / MKV / WebM），供 make-library.mjs 搭片库。
 # 素材来自 test-videos.co.uk（Blender 开放电影片段）、samplelib.com、filesamples.com、MDN（CC0）。
 param([string]$Dir = 'D:\vp-media')
 

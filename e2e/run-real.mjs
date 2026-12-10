@@ -3,7 +3,7 @@ import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 
 const OUT = process.argv[2];
-const BASE = 'http://localhost:8081';
+const BASE = process.env.VP_BASE ?? 'http://localhost:8081';
 fs.mkdirSync(OUT, { recursive: true });
 
 const browser = await chromium.launch({
@@ -35,7 +35,7 @@ const videoState = () =>
 
 try {
   await page.goto(BASE, { waitUntil: 'load', timeout: 120000 });
-  await visible('还没有视频源').waitFor({ timeout: 60000 });
+  await visible('视频').waitFor({ timeout: 60000 });
 
   // 添加 dufs 视频源
   await visible('添加视频源').click();

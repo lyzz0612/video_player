@@ -11,7 +11,7 @@ import { useEventListener } from 'expo';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, useWindowDimensions, View, type GestureResponderEvent } from 'react-native';
 import {
   GestureDetector,
   MouseButton,
@@ -405,7 +405,13 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
 
   return (
     <View style={styles.screen}>
-      <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="contain" />
+      <VideoView
+        player={player}
+        style={[StyleSheet.absoluteFill, styles.video]}
+        nativeControls={false}
+        contentFit="contain"
+        pointerEvents="none"
+      />
 
       <GestureDetector gesture={gestures} userSelect="none" touchAction="none">
         <View style={StyleSheet.absoluteFill} collapsable={false} />
@@ -517,26 +523,56 @@ function describePlaybackError(message: string | undefined): string {
 
 /**
  * 进度条：点按跳转。
+ *
+ * Web 上事件里不一定有 locationX（RN Web 的合成事件字段不同），
+ * 所以退化用 pageX 减去控件左边距；两边都拿不到就不跳，避免 currentTime = NaN。
  */
 function SeekBar({ ratio, buffered, onSeek }: { ratio: number; buffered: number; onSeek: (ratio: number) => void }) {
-  const [barWidth, setBarWidth] = useState(1);
+  const ref = useRef<React.ComponentRef<typeof View> | null>(null);
+  const bounds = useRef({ width: 1, x: 0 });
+
+  /**
+   * 量控件位置（放进屏坐标，和 pageX 同一坐标系）。
+   */
+  const measure = () => {
+    ref.current?.measureInWindow((x: number, _y: number, width: number) => {
+      bounds.current = { width: width || 1, x };
+    });
+  };
+
+  const handlePress = (event: GestureResponderEvent) => {
+    const { locationX, pageX } = event.nativeEvent;
+    const local = Number.isFinite(locationX) ? locationX : pageX - bounds.current.x;
+
+    // 取不到坐标就不跳
+    if (!Number.isFinite(local)) {
+      return;
+    }
+
+    onSeek(Math.max(0, Math.min(1, local / bounds.current.width)));
+  };
 
   return (
-    <Pressable
-      style={styles.seekHit}
-      onLayout={(event) => setBarWidth(event.nativeEvent.layout.width || 1)}
-      onPress={(event) => onSeek(Math.max(0, Math.min(1, event.nativeEvent.locationX / barWidth)))}>
-      <View style={styles.seekTrack}>
-        <View style={[styles.seekBuffered, { width: `${Math.min(1, buffered) * 100}%` }]} />
-        <View style={[styles.seekFill, { width: `${ratio * 100}%` }]} />
-      </View>
-      <View style={[styles.seekThumb, { left: `${ratio * 100}%` }]} />
-    </Pressable>
+    <View ref={ref} style={styles.seekHit} onLayout={measure}>
+      <Pressable
+        style={StyleSheet.absoluteFill}
+        onLayout={measure}
+        onPress={handlePress}
+        hitSlop={{ top: 12, bottom: 12, left: 4, right: 4 }}>
+        <View style={styles.seekTrack}>
+          <View style={[styles.seekBuffered, { width: `${Math.min(1, buffered) * 100}%` }]} />
+          <View style={[styles.seekFill, { width: `${ratio * 100}%` }]} />
+        </View>
+        <View style={[styles.seekThumb, { left: `${ratio * 100}%` }]} />
+      </Pressable>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#000' },
+  // <video> 是替换元素：只给 inset 时浏览器按内在尺寸（如 1280x720）排版，必须给宽高
+  video: { width: '100%', height: '100%' },
   center: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center' },
   spinner: { paddingHorizontal: space.lg, paddingVertical: space.sm, borderRadius: 999, backgroundColor: colors.scrim },
   hud: { minWidth: 180, alignItems: 'center', gap: space.sm, padding: space.lg, borderRadius: 14, backgroundColor: colors.scrim },

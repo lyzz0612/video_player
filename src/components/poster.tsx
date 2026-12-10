@@ -47,6 +47,7 @@ function Placeholder({ text, style }: { text: string; style: object }) {
 export const PosterCard = memo(function PosterCard({ item, width }: { item: ItemCard; width: number }) {
   const height = width * POSTER_RATIO;
   const progress = item.durationSec && item.positionSec > 0 ? Math.min(1, item.positionSec / item.durationSec) : 0;
+  const title = stripCode(item.title, item.code);
 
   return (
     <Pressable
@@ -68,9 +69,12 @@ export const PosterCard = memo(function PosterCard({ item, width }: { item: Item
       <Display size={15} style={{ marginTop: space.sm }} numberOfLines={1}>
         {item.code}
       </Display>
-      <Label tone="dim" size={12} numberOfLines={1}>
-        {stripCode(item.title, item.code) ?? '未命名'}
-      </Label>
+      {/* 没有标题（没 NFO）就不占一行，番号已经显示在上面 */}
+      {title ? (
+        <Label tone="dim" size={12} numberOfLines={1}>
+          {title}
+        </Label>
+      ) : null}
     </Pressable>
   );
 });
