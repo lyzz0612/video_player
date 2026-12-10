@@ -40,6 +40,7 @@ dev-server.ts           仅开发用的本地测试服务器，不打包进 APK
 ```powershell
 pnpm install
 .\dev.bat          # 双击也行：起 dev-server + 网页界面 + 打开浏览器
+                  # 已在跑则复用，不会报端口占用
 ```
 
 或手动两个终端：
