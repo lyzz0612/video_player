@@ -3,7 +3,7 @@
  */
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { RemoteImage } from '@/components/poster';
@@ -19,6 +19,7 @@ export default function ItemScreen() {
   const { data: item, loading } = useLibraryQuery(() => api.getItem(Number(id)), [id]);
   const [pickedMediaId, setMediaId] = useState<number | null>(null);
   const [plotOpen, setPlotOpen] = useState(false);
+  const [viewer, setViewer] = useState<string | null>(null);
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
 
@@ -117,6 +118,32 @@ export default function ItemScreen() {
       <ChipBlock title="演员" kind="person" entries={item.actors} />
       <ChipBlock title="合集" kind="collection" entries={item.collections} />
       <ChipBlock title="标签" kind="tag" entries={item.tags} />
+
+      {/* 额外剧照：来自片商目录的 extrafanart/，没有就不显示这一块 */}
+      {item.images.length > 0 ? (
+        <Block title={`剧照 · ${item.images.length}`}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
+            {item.images.map((url) => (
+              <Pressable key={url} onPress={() => setViewer(url)} style={({ pressed }) => pressed && { opacity: 0.8 }}>
+                <View style={styles.shot}>
+                  <RemoteImage uri={url} accountId={accountId} fallback="" style={StyleSheet.absoluteFill} />
+                </View>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </Block>
+      ) : null}
+
+      {/* 全屏看图 */}
+      <Modal visible={viewer != null} transparent animationType="fade" onRequestClose={() => setViewer(null)}>
+        <View style={styles.viewer}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setViewer(null)} />
+          {viewer ? <RemoteImage uri={viewer} accountId={accountId} fallback="" fit="contain" style={styles.viewerImage} /> : null}
+          <Pressable onPress={() => setViewer(null)} style={styles.viewerClose} accessibilityLabel="关闭">
+            <Icon name="close" size={24} />
+          </Pressable>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -181,6 +208,10 @@ function MediaRow({ media, selected, onPress }: { media: MediaFile; selected: bo
 }
 
 const styles = StyleSheet.create({
+  shot: { width: 168, height: 94, borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.surfaceRaised },
+  viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.94)', alignItems: 'center', justifyContent: 'center' },
+  viewerImage: { width: '100%', height: '80%' },
+  viewerClose: { position: 'absolute', top: 48, right: 20, padding: 8, borderRadius: 999, backgroundColor: colors.scrim },
   heroShade: { backgroundColor: 'rgba(14, 13, 11, 0.35)' },
   heroFade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 120, backgroundColor: colors.bg, opacity: 0.85 },
   head: { flexDirection: 'row', alignItems: 'flex-end', gap: space.lg, paddingHorizontal: space.lg },

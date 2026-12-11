@@ -113,6 +113,8 @@ async function importDirectory(
   // 目录里只有一部片时，movie.nfo / poster.jpg 这类通用名字归它
   const single = new Set(videos.map((video) => stemOf(video.name).replace(/[-_. ]?(cd|part|disc|pt)\d+$/i, ''))).size === 1;
   const dirName = entries[0]?.path.split('/').slice(-2, -1)[0] ?? '';
+  // 额外剧照目录（片商发布包里常见），列一次给本目录所有视频复用
+  const extras = await readExtrafanart(entries, options);
 
   for (const video of videos) {
     progress.files += 1;
@@ -124,9 +126,14 @@ async function importDirectory(
 
     const previous = known.get(video.path);
 
-    // 没变的文件只刷新时间戳
+    // 没变的文件只刷新时间戳，但剧照可能新增，仍要同步
     if (previous && isUnchanged(previous, video)) {
       await options.library.touchMedia(options.accountId, video.path, now);
+      await options.library.syncExtras(
+        options.accountId,
+        video.path,
+        extras.map((path) => options.resolveUrl(path)),
+      );
       progress.skipped += 1;
       continue;
     }
@@ -158,6 +165,7 @@ async function importDirectory(
           nfo,
           posterUrl: poster ? options.resolveUrl(poster) : null,
           fanartUrl: fanart ? options.resolveUrl(fanart) : null,
+          extras: extras.map((path) => options.resolveUrl(path)),
         },
         now,
       );
@@ -171,6 +179,28 @@ async function importDirectory(
     } catch (error) {
       errors.push(`${video.path}: ${(error as Error).message}`);
     }
+  }
+}
+
+/**
+ * 读 extrafanart/ 下的图片（按文件名排序）。没有这个目录就返回空数组。
+ */
+async function readExtrafanart(entries: DavEntry[], options: ScanOptions): Promise<string[]> {
+  const folder = entries.find((entry) => entry.isDir && entry.name.toLowerCase() === 'extrafanart');
+
+  // 没有该目录
+  if (!folder) {
+    return [];
+  }
+
+  try {
+    const files = await options.client.listDir(folder.path);
+    const images = files.filter((file) => !file.isDir && IMAGE_EXTENSIONS.includes(extensionOf(file.name)));
+
+    return images.map((file) => file.path).sort();
+  } catch {
+    // 目录读不了不影响建档
+    return [];
   }
 }
 

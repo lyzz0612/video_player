@@ -21,7 +21,7 @@ export default function SettingsScreen() {
           <Entry
             icon="play_arrow"
             title="播放"
-            hint={`快进 ${player.seekStepSec} 秒 · 默认 ${player.defaultRate}x · 长按 ${player.holdRate}x`}
+            hint={`横滑 ${Math.round(player.swipeFullWidthSec / 60)} 分钟 · 默认 ${player.defaultRate}x · 长按 ${player.holdRate}x`}
             href="/settings/player"
           />
           <Entry icon="cloud" title="刮削" hint="二期接入" disabled />

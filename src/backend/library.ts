@@ -55,6 +55,8 @@ export type ItemDetail = ItemCard & {
   collections: { id: number; name: string }[];
   media: MediaFile[];
   lastMediaId: number | null;
+  /** 额外剧照，没有就是空数组 */
+  images: string[];
 };
 
 export type Facet = { id: number; name: string; count: number; posterUrl: string | null; accountId: number | null };
@@ -82,6 +84,8 @@ export type ScannedMedia = {
   /** 已解析成完整地址的海报与背景图（扫描器负责相对路径解析） */
   posterUrl: string | null;
   fanartUrl: string | null;
+  /** extrafanart/ 下的额外剧照，绝对地址 */
+  extras: string[];
 };
 
 type ItemRow = {
@@ -228,6 +232,7 @@ export class Library {
       await this.db.run(`INSERT OR IGNORE INTO item_media (item_id, media_id) VALUES (?, ?)`, [itemId, media!.id]);
 
       await this.fillItem(itemId, scanned, now);
+      await this.replaceImages(itemId, media!.id, scanned.extras);
     });
 
     return { itemId, created };
@@ -263,6 +268,36 @@ export class Library {
    */
   async touchMedia(accountId: number, remotePath: string, now = Date.now()): Promise<void> {
     await this.db.run(`UPDATE media SET seen_at = ?, status = 'ok' WHERE account_id = ? AND remote_path = ?`, [now, accountId, remotePath]);
+  }
+
+  /**
+   * 按远端路径同步额外剧照。文件没变时扫描会跳过，但剧照可能新增，所以单独走这一条。
+   */
+  async syncExtras(accountId: number, remotePath: string, urls: string[]): Promise<void> {
+    const row = await this.db.get<{ media_id: number; item_id: number }>(
+      `SELECT m.id AS media_id, im.item_id AS item_id FROM media m
+       JOIN item_media im ON im.media_id = m.id
+       WHERE m.account_id = ? AND m.remote_path = ?`,
+      [accountId, remotePath],
+    );
+
+    // 该文件还没建档
+    if (!row) {
+      return;
+    }
+
+    await this.replaceImages(row.item_id, row.media_id, urls);
+  }
+
+  /**
+   * 写入额外剧照：整组替换，扫描后消失的图片不会残留。
+   */
+  private async replaceImages(itemId: number, mediaId: number, urls: string[]): Promise<void> {
+    await this.db.run('DELETE FROM item_image WHERE item_id = ? AND media_id = ?', [itemId, mediaId]);
+
+    for (const [index, url] of urls.entries()) {
+      await this.db.run('INSERT OR IGNORE INTO item_image (item_id, media_id, url, ord) VALUES (?, ?, ?, ?)', [itemId, mediaId, url, index]);
+    }
   }
 
   /**
@@ -481,6 +516,11 @@ export class Library {
        WHERE im.item_id = ? ORDER BY m.status, COALESCE(m.part, 0), m.id`,
       [id],
     );
+    // 额外剧照带所属视频源，界面据此决定直连还是走代理
+    const images = await this.db.all<{ url: string; account_id: number | null }>(
+      `SELECT i.url, m.account_id FROM item_image i LEFT JOIN media m ON m.id = i.media_id WHERE i.item_id = ? ORDER BY i.ord`,
+      [id],
+    );
 
     return {
       ...toCard(row as unknown as ItemRow),
@@ -495,6 +535,7 @@ export class Library {
       tags,
       collections,
       media: media.map(toMedia),
+      images: images.map((image) => image.url),
     };
   }
 

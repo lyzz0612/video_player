@@ -2,7 +2,7 @@
  * 表结构。没有存量数据，幂等建表即可，不引入迁移框架。
  * 结构参考 Kodi 的 movie / actor_link / genre_link / sets / art / bookmark，主键换成番号。
  */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS account (
@@ -114,6 +114,18 @@ CREATE TABLE IF NOT EXISTS setting (
   key    TEXT PRIMARY KEY,
   value  TEXT NOT NULL
 );
+
+-- 额外剧照：片商目录里的 extrafanart/ 下的图片，没有就不插行
+CREATE TABLE IF NOT EXISTS item_image (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id  INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+  media_id INTEGER REFERENCES media(id) ON DELETE CASCADE,
+  url      TEXT NOT NULL,
+  ord      INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(item_id, url)
+);
+
+CREATE INDEX IF NOT EXISTS idx_item_image_item ON item_image(item_id);
 
 CREATE INDEX IF NOT EXISTS idx_item_created ON item(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_credit_person ON credit(person_id);

@@ -1,19 +1,12 @@
 /**
- * 设置 → 播放：快进步长、默认倍速、长按倍速、横滑灵敏度。
+ * 设置 → 播放：默认倍速、长按倍速、横滑灵敏度。
+ * 进度只靠左右滑（没有点击加减秒数的按钮），所以这里不提供步长选项。
  */
 import { Stack } from 'expo-router';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { Card, Chip, Label } from '@/components/ui';
-import {
-  HOLD_RATE_OPTIONS,
-  RATE_OPTIONS,
-  SEEK_STEP_OPTIONS,
-  SWIPE_OPTIONS,
-  updatePlayerSettings,
-  usePlayerSettings,
-  type PlayerSettings,
-} from '@/services/settings';
+import { HOLD_RATE_OPTIONS, RATE_OPTIONS, SWIPE_OPTIONS, updatePlayerSettings, usePlayerSettings, type PlayerSettings } from '@/services/settings';
 import { colors, space } from '@/theme';
 
 export default function PlayerSettingsScreen() {
@@ -26,16 +19,8 @@ export default function PlayerSettingsScreen() {
       <ScrollView style={{ flex: 1, backgroundColor: colors.bg }} contentContainerStyle={styles.body}>
         <Card>
           <Options
-            title="快进 / 快退步长"
-            hint="播放页 ⏪ ⏩ 按钮每次跳过的时间"
-            values={SEEK_STEP_OPTIONS}
-            current={settings.seekStepSec}
-            format={(value) => `${value} 秒`}
-            onPick={(seekStepSec) => set({ seekStepSec })}
-          />
-          <Options
             title="横滑一整屏跳过"
-            hint="左右滑动调整进度的灵敏度"
+            hint="左右滑动调整进度的灵敏度（拖动只改时间，抬手才跳）"
             values={SWIPE_OPTIONS}
             current={settings.swipeFullWidthSec}
             format={(value) => `${value / 60} 分钟`}

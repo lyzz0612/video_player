@@ -21,7 +21,9 @@ import {
   useSimultaneousGestures,
   useTapGesture,
 } from 'react-native-gesture-handler';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import * as NavigationBar from 'expo-navigation-bar';
+import { StatusBar } from 'expo-status-bar';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Display, EmptyState, Icon, Label } from '@/components/ui';
 import { formatClock, stripCode } from '@/backend/format';
@@ -35,7 +37,7 @@ const EDGE_GUARD = 28;
 const OSD_HIDE_MS = 3500;
 const SAVE_EVERY_MS = 10000;
 
-type Source = { uri: string; headers?: Record<string, string>; title: string; media: MediaFile; startAt: number };
+type Source = { uri: string; headers?: Record<string, string>; code: string; media: MediaFile; startAt: number };
 
 export default function PlayerScreen() {
   const { mediaId, itemId } = useLocalSearchParams<{ mediaId: string; itemId: string }>();
@@ -84,17 +86,36 @@ async function resolveSource(mediaId: number, itemId: number): Promise<Source> {
 
   const startAt = item.lastMediaId === media.id ? item.positionSec : 0;
 
-  return { uri: resolved.uri, headers: resolved.headers, title: `${item.code}  ${stripCode(item.title, item.code) ?? ''}`.trim(), media, startAt };
+  return { uri: resolved.uri, headers: resolved.headers, code: item.code, media, startAt };
 }
 
 function Player({ source, itemId }: { source: Source; itemId: number }) {
   const settings = usePlayerSettings();
   const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const player = useVideoPlayer({ uri: source.uri, headers: source.headers, useCaching: true }, (instance) => {
     instance.timeUpdateEventInterval = 0.5;
     instance.keepScreenOnWhilePlaying = true;
   });
   const started = useRef(false);
+
+  // 全屏：进播放页藏状态栏与安卓导航栏，退出时恢复
+  useEffect(() => {
+    // Web 没有系统栏
+    if (Platform.OS === 'web') {
+      return;
+    }
+
+    if (Platform.OS === 'android') {
+      NavigationBar.setVisibilityAsync('hidden').catch(() => undefined);
+    }
+
+    return () => {
+      if (Platform.OS === 'android') {
+        NavigationBar.setVisibilityAsync('visible').catch(() => undefined);
+      }
+    };
+  }, []);
 
   const [osd, setOsd] = useState(true);
   const [playing, setPlaying] = useState(true);
@@ -256,14 +277,6 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
     }
   };
 
-  const seekBy = (seconds: number) => {
-    const target = seekPlayer(player, player.currentTime + seconds);
-
-    setTime(target);
-    flashHud(seconds > 0 ? 'forward_10' : 'replay_10', `${seconds > 0 ? '+' : ''}${seconds}s`);
-    revealOsd();
-  };
-
   const changeRate = (value: number) => {
     setPickedRate(value);
     setRateMenu(false);
@@ -405,6 +418,7 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
 
   return (
     <View style={styles.screen}>
+      <StatusBar hidden />
       <VideoView
         player={player}
         style={[StyleSheet.absoluteFill, styles.video]}
@@ -453,32 +467,23 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
       ) : null}
 
       {osd && !failure ? (
-        <SafeAreaView pointerEvents="box-none" style={StyleSheet.absoluteFill} edges={['top', 'bottom', 'left', 'right']}>
-          <View style={styles.topBar}>
-            <Pressable onPress={() => router.back()} hitSlop={12} accessibilityLabel="返回">
+        <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+          <View style={[styles.topBar, { paddingTop: Math.max(insets.top, space.sm) }]}>
+            <Pressable onPress={() => router.back()} hitSlop={14} accessibilityLabel="返回">
               <Icon name="arrow_back" size={26} />
             </Pressable>
-            <Label size={15} weight="600" numberOfLines={1} style={{ flex: 1 }}>
-              {source.title}
-            </Label>
+            <Display size={17} numberOfLines={1} style={{ flex: 1 }}>
+              {source.code}
+            </Display>
           </View>
 
           <View style={{ flex: 1 }} pointerEvents="box-none" />
 
-          <View style={styles.controls}>
-            <Pressable onPress={() => seekBy(-settings.seekStepSec)} hitSlop={10} accessibilityLabel="后退">
-              <Icon name="replay_10" size={34} />
+          <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, space.sm) }]}>
+            <Pressable onPress={togglePlay} hitSlop={12} style={styles.playButton} accessibilityLabel={playing ? '暂停' : '播放'}>
+              <Icon name={playing ? 'pause' : 'play_arrow'} size={26} color={colors.accentInk} />
             </Pressable>
-            <Pressable onPress={togglePlay} hitSlop={10} style={styles.playButton} accessibilityLabel={playing ? '暂停' : '播放'}>
-              <Icon name={playing ? 'pause' : 'play_arrow'} size={40} color={colors.accentInk} />
-            </Pressable>
-            <Pressable onPress={() => seekBy(settings.seekStepSec)} hitSlop={10} accessibilityLabel="快进">
-              <Icon name="forward_10" size={34} />
-            </Pressable>
-          </View>
-
-          <View style={styles.bottomBar}>
-            <Display size={15} medium>
+            <Display size={13} medium style={styles.timeLabel}>
               {formatClock(shownTime)}
             </Display>
             <SeekBar
@@ -489,11 +494,11 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
                 revealOsd();
               }}
             />
-            <Display size={15} medium tone="dim">
+            <Display size={13} medium tone="dim" style={styles.timeLabel}>
               {formatClock(duration)}
             </Display>
             <Pressable onPress={() => setRateMenu((open) => !open)} style={styles.rateButton}>
-              <Display size={15}>{rate}x</Display>
+              <Display size={13}>{rate}x</Display>
             </Pressable>
           </View>
 
@@ -508,7 +513,7 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
               ))}
             </View>
           ) : null}
-        </SafeAreaView>
+        </View>
       ) : null}
     </View>
   );
@@ -581,14 +586,14 @@ const styles = StyleSheet.create({
   failure: { backgroundColor: '#000', justifyContent: 'center' },
   failureBack: { alignSelf: 'center', padding: space.lg },
   topBar: { flexDirection: 'row', alignItems: 'center', gap: space.lg, paddingHorizontal: space.xl, paddingVertical: space.md, backgroundColor: 'rgba(0,0,0,0.45)' },
-  controls: { position: 'absolute', alignSelf: 'center', top: '50%', marginTop: -32, flexDirection: 'row', alignItems: 'center', gap: 56 },
-  playButton: { width: 64, height: 64, borderRadius: 32, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
-  bottomBar: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingHorizontal: space.xl, paddingVertical: space.md, backgroundColor: 'rgba(0,0,0,0.45)' },
-  seekHit: { flex: 1, height: 32, justifyContent: 'center' },
+  timeLabel: { minWidth: 38, textAlign: 'center' },
+  playButton: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  bottomBar: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingHorizontal: space.lg, paddingTop: space.sm, backgroundColor: 'rgba(0,0,0,0.45)' },
+  seekHit: { flex: 1, height: 20, justifyContent: 'center' },
   seekTrack: { height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.18)', overflow: 'hidden' },
   seekBuffered: { position: 'absolute', top: 0, bottom: 0, left: 0, backgroundColor: 'rgba(255,255,255,0.3)' },
   seekFill: { position: 'absolute', top: 0, bottom: 0, left: 0, backgroundColor: colors.accent },
-  seekThumb: { position: 'absolute', width: 14, height: 14, marginLeft: -7, borderRadius: 7, backgroundColor: colors.accent },
+  seekThumb: { position: 'absolute', top: 3, width: 14, height: 14, marginLeft: -7, borderRadius: 7, backgroundColor: colors.accent },
   rateButton: { paddingHorizontal: space.md, paddingVertical: 4, borderRadius: 6, borderWidth: 1, borderColor: colors.line },
   rateMenu: {
     position: 'absolute',

@@ -16,7 +16,20 @@ import { Display, Icon, Label } from './ui';
 /**
  * 远端海报。地址来源由平台决定：App 带鉴权头直连，浏览器走服务端代理。
  */
-export function RemoteImage({ uri, accountId, fallback, style }: { uri: string | null; accountId: number | null; fallback: string; style: object }) {
+export function RemoteImage({
+  uri,
+  accountId,
+  fallback,
+  style,
+  fit = 'cover',
+}: {
+  uri: string | null;
+  accountId: number | null;
+  fallback: string;
+  style: object;
+  /** 封面填满裁切；剧照大图用 contain 保持完整 */
+  fit?: 'cover' | 'contain';
+}) {
   const source = useImageSource(uri, accountId);
 
   // 没有地址或还在解析
@@ -24,7 +37,7 @@ export function RemoteImage({ uri, accountId, fallback, style }: { uri: string |
     return <Placeholder text={fallback} style={style} />;
   }
 
-  return <Image source={source} style={style} contentFit="cover" transition={160} recyclingKey={source.uri} cachePolicy="disk" />;
+  return <Image source={source} style={style} contentFit={fit} transition={160} recyclingKey={source.uri} cachePolicy="disk" />;
 }
 
 /**
