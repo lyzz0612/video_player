@@ -5,7 +5,7 @@
  *   左半屏上下滑 → 亮度；右半屏上下滑 → 音量；左右横滑 → 进度（拖动只改 HUD，抬手才 seek）
  *   单击 → 显隐 OSD；双击中间 → 暂停 / 继续；长按 → 临时倍速，松手复原
  * 左右边缘留 28dp 不接手势，让给系统返回。
- * 左侧正中常驻半透明的「打点」按钮：记下当前时刻并取一帧截图，不打断播放。
+ * 左侧正中常驻半透明的「打点」按钮：记下当前时刻并取一帧截图，不打断播放。上下两个小钮跳到上一个 / 下一个打点。
  */
 import * as Brightness from 'expo-brightness';
 import { useEventListener } from 'expo';
@@ -30,6 +30,7 @@ import { Display, EmptyState, Icon, Label } from '@/components/ui';
 import { formatClock } from '@/backend/format';
 import type { MediaFile } from '@/backend/library';
 import { api, notifyLibraryChanged } from '@/api/client';
+import { nextMark, previousMark } from '@/player/bookmark-nav';
 import { readDuration, seekPlayer, setPlayerRate, setPlayerVolume } from '@/player/commands';
 import { captureWithPlayer } from '@/services/frame-capture';
 import { RATE_OPTIONS, usePlayerSettings } from '@/services/settings';
@@ -140,6 +141,29 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
   // 可播之后才允许打点；取帧进行中按钮转圈
   const [ready, setReady] = useState(false);
   const [capturing, setCapturing] = useState(false);
+  // 这个片源上的打点时间。只在进页面和本页新打点后重查：进度每 10 秒存一次也会通知库变更，不跟着它查
+  const [marksVersion, setMarksVersion] = useState(0);
+  const [marks, setMarks] = useState<number[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    api
+      .getItem(itemId)
+      .then((item) => {
+        // 页面已离开
+        if (cancelled) {
+          return;
+        }
+
+        setMarks((item?.bookmarks ?? []).filter((mark) => mark.mediaId === source.media.id).map((mark) => mark.positionSec));
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [itemId, source.media.id, marksVersion]);
 
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hudTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -312,6 +336,7 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
     }
 
     notifyLibraryChanged();
+    setMarksVersion((version) => version + 1);
 
     // 几秒内已有打点：不新建，也不用再取帧
     if (!added.created) {
@@ -335,6 +360,21 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
     } else if (outcome.status === 'busy') {
       flashHud('bookmark_added', `${label}，截图稍后可在详情页补`, undefined, 2600);
     }
+  };
+
+  /**
+   * 跳到上一个 / 下一个打点的时间。前后没有了就不动。
+   */
+  const jumpToMark = (direction: 'previous' | 'next') => {
+    const target = direction === 'previous' ? previousMark(marks ?? [], player.currentTime) : nextMark(marks ?? [], player.currentTime);
+
+    // 那一侧没有打点
+    if (target == null) {
+      return;
+    }
+
+    setTime(seekPlayer(player, target));
+    flashHud(direction === 'previous' ? 'keyboard_arrow_up' : 'keyboard_arrow_down', `打点 ${formatClock(target)}`);
   };
 
   //endregion
@@ -503,6 +543,14 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
         </Pressable>
       ) : null}
 
+      {/* 打点按钮上下：跳到上一个 / 下一个打点。这个片源有打点才出现；那一侧没有了就变淡、点不动 */}
+      {ready && !failure && marks && marks.length > 0 ? (
+        <>
+          <MarkJump direction="previous" awake={osd} enabled={previousMark(marks, time) != null} onPress={() => jumpToMark('previous')} />
+          <MarkJump direction="next" awake={osd} enabled={nextMark(marks, time) != null} onPress={() => jumpToMark('next')} />
+        </>
+      ) : null}
+
       {buffering && !failure ? (
         <View pointerEvents="none" style={styles.center}>
           <View style={styles.spinner}>
@@ -597,6 +645,32 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
         </View>
       ) : null}
     </View>
+  );
+}
+
+/**
+ * 打点按钮上方 / 下方的小圆钮：跳到上一个 / 下一个打点。和打点按钮一样压在手势层之上。
+ */
+function MarkJump({ direction, awake, enabled, onPress }: { direction: 'previous' | 'next'; awake: boolean; enabled: boolean; onPress: () => void }) {
+  const previous = direction === 'previous';
+
+  return (
+    <Pressable
+      accessibilityLabel={previous ? '上一个打点' : '下一个打点'}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !enabled }}
+      disabled={!enabled}
+      hitSlop={6}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.markJump,
+        previous ? styles.markJumpPrevious : styles.markJumpNext,
+        awake && styles.markButtonAwake,
+        !enabled && { opacity: 0.25 },
+        pressed && { opacity: 0.9 },
+      ]}>
+      <Icon name={previous ? 'keyboard_arrow_up' : 'keyboard_arrow_down'} size={22} />
+    </Pressable>
   );
 }
 
@@ -717,4 +791,21 @@ const styles = StyleSheet.create({
     opacity: 0.6,
   },
   markButtonAwake: { opacity: 1 },
+  // 上 / 下一个打点：比打点按钮小一圈，和它居中对齐，上下各隔 8
+  markJump: {
+    position: 'absolute',
+    left: space.lg + 4,
+    top: '50%',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(8, 7, 5, 0.55)',
+    borderWidth: 1,
+    borderColor: colors.line,
+    opacity: 0.6,
+  },
+  markJumpPrevious: { marginTop: -22 - 8 - 36 },
+  markJumpNext: { marginTop: 22 + 8 },
 });

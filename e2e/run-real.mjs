@@ -208,13 +208,44 @@ try {
   const jumped = await videoState();
   check('点打点卡从「时间 − 10 秒」起播', Math.abs(startAt - wantStart) < 1 && Math.abs(jumped.time - wantStart) < 4, `startAt=${startAt.toFixed(1)} 期望≈${wantStart.toFixed(1)} 实际=${jumped.time.toFixed(1)}`);
 
+  // 上 / 下一个打点：在 3 秒处再打一个，同一片源上就有 3 秒和 beforeMark 两个点
+  const prevJump = page.getByLabel('上一个打点', { exact: true });
+  const nextJump = page.getByLabel('下一个打点', { exact: true });
+  await prevJump.waitFor({ timeout: 10000 });
+  const prevBox = await prevJump.boundingBox();
+  const nextBox = await nextJump.boundingBox();
+  const markBox2 = await page.getByLabel('打点', { exact: true }).boundingBox();
+  check(
+    '跳转按钮在打点按钮上下',
+    !!prevBox && !!nextBox && !!markBox2 && prevBox.y + prevBox.height <= markBox2.y && nextBox.y >= markBox2.y + markBox2.height && Math.abs(prevBox.x + prevBox.width / 2 - (markBox2.x + markBox2.width / 2)) < 2,
+    JSON.stringify({ prevBox, markBox2, nextBox }),
+  );
+  await page.evaluate(() => { const video = document.querySelector('video'); video.currentTime = 3; video.pause(); });
+  await page.waitForTimeout(800);
+  await page.getByLabel('打点', { exact: true }).click();
+  await page.getByText(/^已标记 /).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(800);
+  await nextJump.click();
+  await page.waitForTimeout(1200);
+  const atNext = (await videoState()).time;
+  check('「下一个」跳到后面的打点', Math.abs(atNext - beforeMark) < 1.5, `期望≈${beforeMark.toFixed(1)} 实际=${atNext.toFixed(1)}`);
+  check('最后一个打点处「下一个」不可点', await nextJump.isDisabled());
+  await prevJump.click();
+  await page.waitForTimeout(1200);
+  const atPrev = (await videoState()).time;
+  check('「上一个」跳回前面的打点', Math.abs(atPrev - 3) < 1.5, `期望≈3 实际=${atPrev.toFixed(1)}`);
+  check('第一个打点处「上一个」不可点', await prevJump.isDisabled());
+  await shot('r14-player-mark-jump');
+
   // 回去删掉：直接删，没有确认框，列表随之消失
   await backToDetail();
+  await visible('打点 · 2').waitFor({ timeout: 10000 });
+  await page.getByLabel('删除打点').first().click();
   await visible('打点 · 1').waitFor({ timeout: 10000 });
   await page.getByLabel('删除打点').first().click();
   await page.getByText('打点 · 1').waitFor({ state: 'detached', timeout: 10000 });
   check('删除打点后打点条消失', !(await page.locator('body').innerText()).includes('打点 ·'));
-  await shot('r14-detail-marks-removed');
+  await shot('r15-detail-marks-removed');
 
   // 其他格式
   for (const [code, label] of [
