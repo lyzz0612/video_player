@@ -24,7 +24,6 @@ export default function SettingsScreen() {
             hint={`横滑 ${Math.round(player.swipeFullWidthSec / 60)} 分钟 · 默认 ${player.defaultRate}x · 长按 ${player.holdRate}x`}
             href="/settings/player"
           />
-          <Entry icon="cloud" title="刮削" hint="二期接入" disabled />
           <Entry icon="system_update" title="关于" hint={`版本 ${getCurrentVersionName()} · 检查更新`} href="/settings/about" last />
         </View>
       </ScrollView>

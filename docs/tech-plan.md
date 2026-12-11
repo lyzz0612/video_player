@@ -26,9 +26,13 @@
 | 15 | 视频页顶部再分段：全部 / 最近新增 / 收藏 + 搜索 | 同上 |
 | 16 | 全部页按分类行展示，点「查看全部」进全量列表 | 「按文件夹、集合、演员等分类去显示不同的列表(不全，可以再点击显示全部)」 |
 | 17 | 不做文件夹维度 | 「文件夹不好区分可以先不要」 |
-| 18 | 要集合维度 | 「集合我是看jellyfin啥的都有」 |
+| 18 | 要集合维度（已被 23 取代） | 「集合我是看jellyfin啥的都有」 |
 | 19 | 要继续观看 | 「要继续观看」 |
 | 20 | 标签也做成维度 | 「标签可以加啊」 |
+| 21 | 不做刮削 | 「算了，不做刮削了，我自己另建一个mdcz处理吧」 |
+| 22 | 暂不接 Jellyfin | 「jellyfin也暂时不接了」 |
+| 23 | 集合维度换成厂商 | 「集合现在看起来没啥作用，换成厂商」 |
+| 24 | 最近新增放到底部，不做顶部标签页 | 「最近新增还是要的，只是放到全部的底下，不要放到顶部标签页」 |
 
 ---
 
@@ -74,13 +78,13 @@ dev-server.ts         仅开发用的本地服务器，不打包
 命名上区分两个「源」（**建议**，避免 API 里一路歧义）：
 
 ```
-Account   视频源 —— 一个 WebDAV / Jellyfin 配置（地址 + 凭据 + 扫描根）
+Account   视频源 —— 一个 WebDAV 配置（地址 + 凭据 + 扫描根）
 Media     媒体文件 —— 一个物理文件（路径、大小、etag、分辨率、音轨、字幕）
 Item      作品 —— 番号为准
 ```
 
 ```sql
-account(id, kind{webdav|jellyfin}, name, base_url, secret_ref, roots_json, last_scan_at, status)
+account(id, kind{webdav}, name, base_url, secret_ref, roots_json, last_scan_at, status)
 
 item(id, code UNIQUE, title, original_title, plot, release_date, duration_min,
      studio, created_at, updated_at)
@@ -98,13 +102,11 @@ credit(item_id, person_id, role, ord)
 
 tag(id, name) / tag_alias(tag_id, alias) / item_tag(item_id, tag_id)
 
-collection(id, name, cover_media_id) / collection_item(collection_id, item_id)
-
 art(id, item_id, type{poster|fanart|thumb|logo}, remote_url, local_path, width, height)
 
 user_state(item_id, favorite, played, position_ms, updated_at)
 
-import_payload(id, item_id, origin{nfo|jellyfin|scraper}, raw_json, imported_at)
+import_payload(id, item_id, origin{nfo}, raw_json, imported_at)
 ```
 
 规则：
@@ -112,6 +114,7 @@ import_payload(id, item_id, origin{nfo|jellyfin|scraper}, raw_json, imported_at)
 - 导入**只填空字段**，手工改过的自然不被覆盖（已定：元数据以本地库为准）。
 - 文件消失标 `missing`，删条目不删收藏与进度（建议）。
 - 搜索先 `LIKE` 一列拼接字段，不上 FTS（建议）。
+- **厂商**不是独立表，就是 `item.studio` 一列（NFO 的 `<studio>` / `<maker>`），分面按这列去重；NFO 的 `<set>` 仍解析但不入库。
 
 ### 番号归一化（建议）
 
@@ -226,9 +229,9 @@ repo/
 | M1 | 视频源增删改 + 连接测试 | 能配一个 WebDAV 并连通 |
 | M2 | 扫描 + 番号 + SQLite + 网格 | 1000 条能扫完、能翻 |
 | M3 | 详情 + 播放 + 手势 + 进度 | 能播、能续播 |
-| M4 | 演员 / 集合 / 标签 / 收藏 / 搜索 | 五个维度可用 |
+| M4 | 演员 / 厂商 / 标签 / 收藏 / 搜索 | 五个维度可用 |
 | M5 | 打包流水线 + 自更新 | 手机能收到并安装新版本 |
-| M6 | Jellyfin 导入 + 刮削插件 | 同一番号两源合并 |
+| M6 | ~~Jellyfin 导入 + 刮削插件~~ | 已取消（决策 21、22） |
 
 ---
 
@@ -237,13 +240,13 @@ repo/
 | 里程碑 | 状态 | 说明 |
 |---|---|---|
 | M0 脚手架 | 完成 | Expo SDK 58，三个底部 tab，浏览器可跑 |
-| M1 视频源 | 完成（WebDAV） | 增删改、测试连接、密码进系统安全存储；Jellyfin 只有入口 |
+| M1 视频源 | 完成（WebDAV） | 增删改、测试连接、密码进系统安全存储；只支持 WebDAV |
 | M2 扫描 + 库 | 完成 | 番号识别、NFO、海报配对、增量扫描、missing 标记 |
 | 架构分层 | 完成 | backend 纯 TS + src/api/client.{native,web}.ts 平台分离；android 包实测不含 HTTP 客户端 |
 | M3 详情 + 播放 | 完成，未上真机 | 片源选择、手势、倍速、进度、续播；浏览器验证过 |
-| M4 浏览维度 | 完成 | 继续观看 / 合集 / 演员 / 标签 / 收藏 / 搜索 |
+| M4 浏览维度 | 完成 | 继续观看 / 厂商 / 演员 / 标签 / 收藏 / 搜索 |
 | M5 打包 + 自更新 | 代码完成，未跑 CI | 本机 release 构建通过（arm64 36.6 MB）；workflow 还没在 GitHub 上跑过 |
-| M6 Jellyfin + 刮削 | 未开始 | |
+| M6 Jellyfin + 刮削 | 已取消 | 刮削交给独立的 mdcz 处理；Jellyfin 暂不接入 |
 
 验证方式：
 
@@ -255,7 +258,6 @@ repo/
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| 集合的数据来源 | 未定 | Jellyfin BoxSet 导入 vs 手动建 vs NFO `<set>`，决定纯 WebDAV 用户有没有这一行 |
 | 网页版成品形态 | 未定 | Expo web 够不够，还是另写 DOM 版 |
 | iOS | 未定 | AVPlayer 不支持 MKV，需外部 VLC 或 VLCKit |
 | Windows | 未定 | 先不做，网页版替代；真要做用 Tauri 包 DOM 版 |

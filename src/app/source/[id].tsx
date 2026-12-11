@@ -1,21 +1,20 @@
 /**
  * 新增 / 编辑视频源。id = new 为新增。
- * 本期只接 WebDAV；Jellyfin 入口可选但标注“下一步”。
+ * 目前只有 WebDAV 一种视频源。
  */
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Alert, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
 import { api, notifyLibraryChanged } from '@/api/client';
-import type { Account } from '@/api/library-api';
 import { runScan } from '@/api/scan';
 import { DavError } from '@/backend/webdav';
-import { Button, Card, Chip, Display, Label } from '@/components/ui';
+import { Button, Display, Label } from '@/components/ui';
 import { colors, fonts, radius, space } from '@/theme';
 
-type Form = { kind: Account['kind']; name: string; baseUrl: string; username: string; password: string; roots: string };
+type Form = { name: string; baseUrl: string; username: string; password: string; roots: string };
 
-const EMPTY: Form = { kind: 'webdav', name: '', baseUrl: '', username: '', password: '', roots: '/' };
+const EMPTY: Form = { name: '', baseUrl: '', username: '', password: '', roots: '/' };
 
 export default function SourceEditor() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -30,7 +29,6 @@ export default function SourceEditor() {
       api.getAccount(Number(id)).then((account) => {
         if (account) {
           setForm({
-            kind: account.kind,
             name: account.name,
             baseUrl: account.baseUrl,
             username: account.username,
@@ -72,7 +70,7 @@ export default function SourceEditor() {
     try {
       const accountId = await api.saveAccount({
         id: isNew ? undefined : Number(id),
-        kind: form.kind,
+        kind: 'webdav',
         name: form.name.trim() || new URL(form.baseUrl.trim()).host,
         baseUrl: form.baseUrl.trim().replace(/\/+$/, ''),
         username: form.username.trim(),
@@ -119,60 +117,45 @@ export default function SourceEditor() {
     <>
       <Stack.Screen options={{ title: isNew ? '添加视频源' : '编辑视频源' }} />
       <ScrollView style={{ flex: 1, backgroundColor: colors.bg }} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
-        <View style={styles.kindRow}>
-          <Chip label="WebDAV" active={form.kind === 'webdav'} onPress={() => update({ kind: 'webdav' })} />
-          <Chip label="Jellyfin（下一步）" active={form.kind === 'jellyfin'} onPress={() => update({ kind: 'jellyfin' })} />
+        <Field label="名称" value={form.name} onChange={(name) => update({ name })} placeholder="可留空，默认取主机名" />
+        <Field
+          label="地址"
+          value={form.baseUrl}
+          onChange={(baseUrl) => update({ baseUrl })}
+          placeholder="https://nas.local:5006/dav"
+          keyboard="url"
+          error={form.baseUrl ? validation.baseUrl : undefined}
+        />
+        <Field label="用户名" value={form.username} onChange={(username) => update({ username })} />
+        <Field label="密码" value={form.password} onChange={(password) => update({ password })} secure hint="只保存在系统安全存储里，不写入数据库" />
+        <Field
+          label="扫描根目录"
+          value={form.roots}
+          onChange={(roots) => update({ roots })}
+          placeholder="/"
+          multiline
+          hint="一行一个远端路径，例如 /影片。留空表示整个站点"
+        />
+
+        {test.state !== 'idle' ? (
+          <View style={[styles.testBox, test.state === 'fail' && { borderColor: colors.danger }, test.state === 'ok' && { borderColor: colors.ok }]}>
+            <Label size={13} tone={test.state === 'fail' ? 'danger' : 'dim'}>
+              {test.state === 'running' ? '正在连接…' : test.message}
+            </Label>
+          </View>
+        ) : null}
+
+        <View style={styles.buttons}>
+          <Button label="测试连接" variant="ghost" icon="sync" onPress={runTest} busy={test.state === 'running'} disabled={!validation.ok} />
+          <Button label={isNew ? '保存并扫描' : '保存'} icon="check" onPress={() => save(isNew)} busy={saving} disabled={!validation.ok} />
+          {!isNew ? <Button label="保存并重新扫描" variant="ghost" icon="refresh" onPress={() => save(true)} disabled={!validation.ok || saving} /> : null}
         </View>
 
-        {form.kind === 'jellyfin' ? (
-          <Card>
-            <Label tone="dim" style={{ lineHeight: 20 }}>
-              Jellyfin 导入在下一个里程碑接入：会把 Jellyfin 的作品、演员、合集与收藏导进本地库，番号相同的作品与 WebDAV 合并成多个片源。
-            </Label>
-          </Card>
-        ) : (
-          <>
-            <Field label="名称" value={form.name} onChange={(name) => update({ name })} placeholder="可留空，默认取主机名" />
-            <Field
-              label="地址"
-              value={form.baseUrl}
-              onChange={(baseUrl) => update({ baseUrl })}
-              placeholder="https://nas.local:5006/dav"
-              keyboard="url"
-              error={form.baseUrl ? validation.baseUrl : undefined}
-            />
-            <Field label="用户名" value={form.username} onChange={(username) => update({ username })} />
-            <Field label="密码" value={form.password} onChange={(password) => update({ password })} secure hint="只保存在系统安全存储里，不写入数据库" />
-            <Field
-              label="扫描根目录"
-              value={form.roots}
-              onChange={(roots) => update({ roots })}
-              placeholder="/"
-              multiline
-              hint="一行一个远端路径，例如 /影片。留空表示整个站点"
-            />
-
-            {test.state !== 'idle' ? (
-              <View style={[styles.testBox, test.state === 'fail' && { borderColor: colors.danger }, test.state === 'ok' && { borderColor: colors.ok }]}>
-                <Label size={13} tone={test.state === 'fail' ? 'danger' : 'dim'}>
-                  {test.state === 'running' ? '正在连接…' : test.message}
-                </Label>
-              </View>
-            ) : null}
-
-            <View style={styles.buttons}>
-              <Button label="测试连接" variant="ghost" icon="sync" onPress={runTest} busy={test.state === 'running'} disabled={!validation.ok} />
-              <Button label={isNew ? '保存并扫描' : '保存'} icon="check" onPress={() => save(isNew)} busy={saving} disabled={!validation.ok} />
-              {!isNew ? <Button label="保存并重新扫描" variant="ghost" icon="refresh" onPress={() => save(true)} disabled={!validation.ok || saving} /> : null}
-            </View>
-
-            {!isNew ? (
-              <View style={{ marginTop: space.xl }}>
-                <Button label="删除视频源" variant="danger" icon="delete" onPress={remove} />
-              </View>
-            ) : null}
-          </>
-        )}
+        {!isNew ? (
+          <View style={{ marginTop: space.xl }}>
+            <Button label="删除视频源" variant="danger" icon="delete" onPress={remove} />
+          </View>
+        ) : null}
       </ScrollView>
     </>
   );
@@ -289,7 +272,6 @@ function describeError(error: unknown): string {
 
 const styles = StyleSheet.create({
   body: { padding: space.lg, gap: space.lg, paddingBottom: 64 },
-  kindRow: { flexDirection: 'row', gap: space.sm },
   input: {
     minHeight: 44,
     paddingHorizontal: space.md,

@@ -8,7 +8,7 @@
 import { parseCode } from './code';
 import type { SqlDriver } from './db';
 import type { NfoData } from './nfo';
-import { Library, type Account, type Facet, type ItemCard, type ItemDetail, type ItemFilter, type MediaFile } from './library';
+import { Library, type Account, type Facet, type FacetKind, type ItemCard, type ItemDetail, type ItemFilter, type MediaFile } from './library';
 import { scanAccount, type ScanProgress, type ScanResult } from './scanner';
 import { buildUrl, createAuthHeader, DavClient } from './webdav';
 
@@ -141,15 +141,15 @@ export function createService({ driver, credentials, fetcher }: ServiceDeps) {
       return (await library).countItems(filter);
     },
 
-    async listFacets(kind: 'person' | 'tag' | 'collection', limit: number, offset: number): Promise<Facet[]> {
+    async listFacets(kind: FacetKind, limit: number, offset: number): Promise<Facet[]> {
       return (await library).listFacets(kind, limit, offset);
     },
 
-    async countFacets(kind: 'person' | 'tag' | 'collection'): Promise<number> {
+    async countFacets(kind: FacetKind): Promise<number> {
       return (await library).countFacets(kind);
     },
 
-    async getFacetName(kind: 'person' | 'tag' | 'collection', id: number): Promise<string | null> {
+    async getFacetName(kind: FacetKind, id: number | string): Promise<string | null> {
       return (await library).getFacetName(kind, id);
     },
 

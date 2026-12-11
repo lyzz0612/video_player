@@ -144,13 +144,13 @@ type HomeData = {
   total: number;
   accounts: number;
   continueItems: ItemCard[];
-  collections: Facet[];
+  studios: Facet[];
   tags: Facet[];
   recent: ItemCard[];
 };
 
 /**
- * 全部：全部作品（按加入时间，新的在前）/ 继续观看 / 合集 / 标签，有数据才出现。
+ * 全部：继续观看 / 厂商 / 标签 / 最近新增，有数据才出现。
  */
 function HomeView() {
   const { data, loading } = useLibraryQuery<HomeData>(
@@ -158,7 +158,7 @@ function HomeView() {
       total: await api.countItems({ kind: 'all' }),
       accounts: (await api.listAccounts()).length,
       continueItems: await api.listItems({ kind: 'continue' }, 12),
-      collections: await api.listFacets('collection', 12),
+      studios: await api.listFacets('studio', 12),
       tags: await api.listFacets('tag', 20),
       recent: await api.listItems({ kind: 'recent' }, 12),
     }),
@@ -177,10 +177,10 @@ function HomeView() {
 
   return (
     <ScrollView contentContainerStyle={{ paddingTop: space.md, paddingBottom: 120, gap: space.xxl }}>
-      <Shelf title={`全部作品 · ${data.total}`} items={data.recent} viewAll="all" />
       <Shelf title="继续观看" items={data.continueItems} viewAll="continue" />
-      <FacetShelf title="合集" kind="collection" facets={data.collections} />
+      <FacetShelf title="厂商" kind="studio" facets={data.studios} />
       <TagShelf tags={data.tags} />
+      <Shelf title="最近新增" items={data.recent} viewAll="all" />
     </ScrollView>
   );
 }
@@ -214,9 +214,9 @@ function Shelf({ title, items, viewAll }: { title: string; items: ItemCard[]; vi
 }
 
 /**
- * 合集 / 演员横滑行。
+ * 厂商 / 演员横滑行。
  */
-function FacetShelf({ title, kind, facets, round }: { title: string; kind: 'collection' | 'person'; facets: Facet[]; round?: boolean }) {
+function FacetShelf({ title, kind, facets, round }: { title: string; kind: 'studio' | 'person'; facets: Facet[]; round?: boolean }) {
   const width = round ? 92 : 120;
 
   // 空行不渲染

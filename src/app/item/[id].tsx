@@ -1,5 +1,5 @@
 /**
- * 作品详情：背景图 + 海报 + 番号标题 + 片源选择 + 播放 + 演员 / 合集 / 标签。
+ * 作品详情：背景图 + 海报 + 番号标题 + 片源选择 + 播放 + 演员 / 厂商 / 标签。
  */
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
@@ -43,7 +43,7 @@ export default function ItemScreen() {
   const posterWidth = Math.min(132, width * 0.32);
   const resumable = item.positionSec > 0 && mediaId != null && mediaId === item.lastMediaId;
   const accountId = item.media[0]?.accountId ?? null;
-  const meta = [item.releaseDate, item.durationMin ? `${Math.round(item.durationMin)} 分钟` : null, item.studio].filter(Boolean).join(' · ');
+  const meta = [item.releaseDate, item.durationMin ? `${Math.round(item.durationMin)} 分钟` : null].filter(Boolean).join(' · ');
 
   const play = () => {
     // 没有可播放的片源
@@ -123,7 +123,7 @@ export default function ItemScreen() {
       ) : null}
 
       <ChipBlock title="演员" kind="person" entries={item.actors} />
-      <ChipBlock title="合集" kind="collection" entries={item.collections} />
+      {item.studio ? <ChipBlock title="厂商" kind="studio" entries={[{ id: item.studio, name: item.studio }]} /> : null}
       <ChipBlock title="标签" kind="tag" entries={item.tags} />
 
       {/* 额外剧照：来自片商目录的 extrafanart/，没有就不显示这一块。默认两行，展开看全部 */}
@@ -197,9 +197,9 @@ function Block({ title, children }: { title: string; children: React.ReactNode }
 }
 
 /**
- * 演员 / 合集 / 标签：点击进对应作品列表。没有数据不渲染。
+ * 演员 / 厂商 / 标签：点击进对应作品列表。没有数据不渲染。
  */
-function ChipBlock({ title, kind, entries }: { title: string; kind: 'person' | 'collection' | 'tag'; entries: { id: number; name: string }[] }) {
+function ChipBlock({ title, kind, entries }: { title: string; kind: 'person' | 'studio' | 'tag'; entries: { id: number | string; name: string }[] }) {
   // 空块不渲染
   if (entries.length === 0) {
     return null;

@@ -1,5 +1,5 @@
 /**
- * 分面全量列表：全部演员 / 全部标签 / 全部合集。
+ * 分面全量列表：全部演员 / 全部标签 / 全部厂商。
  */
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
@@ -7,13 +7,11 @@ import { FlatList, Pressable, StyleSheet, View } from 'react-native';
 
 import { FacetCard, useGridLayout } from '@/components/poster';
 import { Display, EmptyState, Label } from '@/components/ui';
-import type { Facet } from '@/backend/library';
+import type { Facet, FacetKind } from '@/backend/library';
 import { api, useLibraryVersion } from '@/api/client';
 import { colors, space } from '@/theme';
 
-type FacetKind = 'person' | 'tag' | 'collection';
-
-const TITLES: Record<FacetKind, string> = { person: '演员', tag: '标签', collection: '合集' };
+const TITLES: Record<FacetKind, string> = { person: '演员', tag: '标签', studio: '厂商' };
 const PAGE = 90;
 
 export default function FacetListScreen() {
@@ -70,7 +68,7 @@ export default function FacetListScreen() {
           onEndReached={loadMore}
           columnWrapperStyle={{ gap: space.md, paddingHorizontal: space.lg }}
           contentContainerStyle={{ gap: space.lg, paddingVertical: space.lg }}
-          ListEmptyComponent={facets ? <EmptyState icon={round ? 'person' : 'collections_bookmark'} title={`还没有${TITLES[kind]}`} /> : undefined}
+          ListEmptyComponent={facets ? <EmptyState icon={round ? 'person' : 'apartment'} title={`还没有${TITLES[kind]}`} /> : undefined}
           renderItem={({ item }) => <FacetCard facet={item} width={cardWidth} round={round} onPress={() => open(item)} />}
         />
       )}

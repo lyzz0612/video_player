@@ -1,8 +1,9 @@
 /**
  * 表结构。没有存量数据，幂等建表即可，不引入迁移框架。
- * 结构参考 Kodi 的 movie / actor_link / genre_link / sets / art / bookmark，主键换成番号。
+ * 结构参考 Kodi 的 movie / actor_link / genre_link / art / bookmark，主键换成番号。
+ * 不含集合（sets）：这个维度已由厂商（item.studio）取代。
  */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS account (
@@ -81,16 +82,7 @@ CREATE TABLE IF NOT EXISTS item_tag (
   PRIMARY KEY (item_id, tag_id)
 );
 
-CREATE TABLE IF NOT EXISTS collection (
-  id    INTEGER PRIMARY KEY AUTOINCREMENT,
-  name  TEXT NOT NULL UNIQUE
-);
 
-CREATE TABLE IF NOT EXISTS collection_item (
-  collection_id  INTEGER NOT NULL REFERENCES collection(id) ON DELETE CASCADE,
-  item_id        INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
-  PRIMARY KEY (collection_id, item_id)
-);
 
 CREATE TABLE IF NOT EXISTS user_state (
   item_id         INTEGER PRIMARY KEY REFERENCES item(id) ON DELETE CASCADE,
@@ -130,7 +122,7 @@ CREATE INDEX IF NOT EXISTS idx_item_image_item ON item_image(item_id);
 CREATE INDEX IF NOT EXISTS idx_item_created ON item(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_credit_person ON credit(person_id);
 CREATE INDEX IF NOT EXISTS idx_item_tag_tag ON item_tag(tag_id);
-CREATE INDEX IF NOT EXISTS idx_collection_item_item ON collection_item(item_id);
+CREATE INDEX IF NOT EXISTS idx_item_studio ON item(studio);
 CREATE INDEX IF NOT EXISTS idx_media_account ON media(account_id);
 CREATE INDEX IF NOT EXISTS idx_user_state_updated ON user_state(updated_at DESC);
 `;

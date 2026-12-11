@@ -1,6 +1,6 @@
 /**
  * 「查看全部」落地页：按维度列出作品网格。
- * kind = all | recent | continue | favorite | person | tag | collection（后三者带 id）。
+ * kind = all | recent | continue | favorite | person | tag | studio（后三者带 id）。
  */
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
@@ -22,9 +22,14 @@ const TITLES: Record<string, string> = {
  * 把路由参数翻译成查询维度。
  */
 function toFilter(kind: string, id: string | undefined): ItemFilter {
-  // 带 id 的分面
-  if ((kind === 'person' || kind === 'tag' || kind === 'collection') && id) {
+  // 带数字 id 的分面
+  if ((kind === 'person' || kind === 'tag') && id) {
     return { kind, id: Number(id) };
+  }
+
+  // 厂商用名字当 id
+  if (kind === 'studio' && id) {
+    return { kind: 'studio', name: id };
   }
 
   // 「全部作品」与首页那一行保持同一顺序：新加入的在前
@@ -43,9 +48,9 @@ export default function BrowseScreen() {
 
   useEffect(() => {
     // 分面页标题用分面名
-    if (filter.kind === 'person' || filter.kind === 'tag' || filter.kind === 'collection') {
+    if (filter.kind === 'person' || filter.kind === 'tag' || filter.kind === 'studio') {
       const facetKind = filter.kind;
-      const facetId = filter.id;
+      const facetId = filter.kind === 'studio' ? filter.name : filter.id;
 
       api.getFacetName(facetKind, facetId).then(setFacetName);
     }

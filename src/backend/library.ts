@@ -1,5 +1,5 @@
 /**
- * 本地媒体库：作品、媒体文件、演员、标签、合集、用户状态的读写。
+ * 本地媒体库：作品、媒体文件、演员、标签、厂商、用户状态的读写。
  * 元数据以本地库为准：导入只填空字段，不覆盖已有值（包括手工改过的）。
  */
 import type { SqlDriver, SqlValue } from './db';
@@ -52,14 +52,23 @@ export type ItemDetail = ItemCard & {
   fanartUrl: string | null;
   actors: { id: number; name: string; thumb: string | null }[];
   tags: { id: number; name: string }[];
-  collections: { id: number; name: string }[];
   media: MediaFile[];
   lastMediaId: number | null;
   /** 额外剧照，没有就是空数组 */
   images: string[];
 };
 
-export type Facet = { id: number; name: string; count: number; posterUrl: string | null; accountId: number | null };
+/** 分面维度：演员、标签来自各自的表，厂商是 item.studio 这一列的去重 */
+export type FacetKind = 'person' | 'tag' | 'studio';
+
+export type Facet = {
+  /** 演员、标签用行 id；厂商没有独立表，用名字 */
+  id: number | string;
+  name: string;
+  count: number;
+  posterUrl: string | null;
+  accountId: number | null;
+};
 
 export type ItemFilter =
   | { kind: 'all' }
@@ -68,7 +77,7 @@ export type ItemFilter =
   | { kind: 'continue' }
   | { kind: 'person'; id: number }
   | { kind: 'tag'; id: number }
-  | { kind: 'collection'; id: number }
+  | { kind: 'studio'; name: string }
   | { kind: 'search'; text: string };
 
 export type ScannedMedia = {
@@ -301,7 +310,7 @@ export class Library {
   }
 
   /**
-   * 用 NFO 填作品字段：只填空值；演员、标签、合集只增不删。
+   * 用 NFO 填作品字段：只填空值；演员、标签只增不删。
    */
   private async fillItem(itemId: number, scanned: ScannedMedia, now: number): Promise<void> {
     const nfo = scanned.nfo;
@@ -357,18 +366,12 @@ export class Library {
 
       await this.db.run(`INSERT OR IGNORE INTO item_tag (item_id, tag_id) VALUES (?, ?)`, [itemId, tagId]);
     }
-
-    for (const name of nfo.sets) {
-      const collectionId = await this.upsertNamed('collection', name);
-
-      await this.db.run(`INSERT OR IGNORE INTO collection_item (collection_id, item_id) VALUES (?, ?)`, [collectionId, itemId]);
-    }
   }
 
   /**
-   * 按名字取或建 person / tag / collection。
+   * 按名字取或建 person / tag。
    */
-  private async upsertNamed(table: 'person' | 'tag' | 'collection', name: string): Promise<number> {
+  private async upsertNamed(table: 'person' | 'tag', name: string): Promise<number> {
     await this.db.run(`INSERT OR IGNORE INTO ${table} (name) VALUES (?)`, [name]);
     const row = await this.db.get<{ id: number }>(`SELECT id FROM ${table} WHERE name = ?`, [name]);
 
@@ -407,13 +410,17 @@ export class Library {
   }
 
   /**
-   * 演员 / 标签 / 合集的分面列表，按作品数降序，附一张代表海报。
+   * 演员 / 标签 / 厂商的分面列表，按作品数降序，附一张代表海报。
    */
-  async listFacets(kind: 'person' | 'tag' | 'collection', limit = 30, offset = 0): Promise<Facet[]> {
+  async listFacets(kind: FacetKind, limit = 30, offset = 0): Promise<Facet[]> {
+    // 厂商不是一张表，是作品表里的一列
+    if (kind === 'studio') {
+      return this.listStudioFacets(limit, offset);
+    }
+
     const join = {
       person: { table: 'person', link: `credit l ON l.person_id = f.id AND l.role = 'actor'` },
       tag: { table: 'tag', link: 'item_tag l ON l.tag_id = f.id' },
-      collection: { table: 'collection', link: 'collection_item l ON l.collection_id = f.id' },
     }[kind];
     const rows = await this.db.all<{ id: number; name: string; count: number; thumb: string | null }>(
       `SELECT f.id, f.name, COUNT(DISTINCT i.id) AS count, ${kind === 'person' ? 'f.thumb' : 'NULL'} AS thumb
@@ -443,13 +450,33 @@ export class Library {
   }
 
   /**
+   * 厂商分面：按 item.studio 去重，拿最新一部有海报的作品当封面。
+   */
+  private async listStudioFacets(limit: number, offset: number): Promise<Facet[]> {
+    const rows = await this.db.all<{ name: string; count: number }>(
+      `SELECT i.studio AS name, COUNT(DISTINCT i.id) AS count FROM item i
+       WHERE ${VISIBLE} AND i.studio IS NOT NULL AND i.studio <> ''
+       GROUP BY i.studio ORDER BY count DESC, i.studio LIMIT ? OFFSET ?`,
+      [limit, offset],
+    );
+    const facets: Facet[] = [];
+
+    for (const row of rows) {
+      const cover = await this.findStudioCover(row.name);
+
+      facets.push({ id: row.name, name: row.name, count: row.count, posterUrl: cover?.poster_url ?? null, accountId: cover?.account_id ?? null });
+    }
+
+    return facets;
+  }
+
+  /**
    * 取分面里最新一部有海报的作品当封面。
    */
-  private async findFacetCover(kind: 'person' | 'tag' | 'collection', id: number): Promise<{ poster_url: string; account_id: number | null } | null> {
+  private async findFacetCover(kind: 'person' | 'tag', id: number): Promise<{ poster_url: string; account_id: number | null } | null> {
     const link = {
       person: `credit l ON l.item_id = i.id AND l.role = 'actor' AND l.person_id = ?`,
       tag: 'item_tag l ON l.item_id = i.id AND l.tag_id = ?',
-      collection: 'collection_item l ON l.item_id = i.id AND l.collection_id = ?',
     }[kind];
 
     return this.db.get(
@@ -461,13 +488,31 @@ export class Library {
   }
 
   /**
+   * 厂商的封面：最新一部有海报、属于该厂商的作品。
+   */
+  private async findStudioCover(studio: string): Promise<{ poster_url: string; account_id: number | null } | null> {
+    return this.db.get(
+      `SELECT i.poster_url,
+              (SELECT m.account_id FROM item_media im JOIN media m ON m.id = im.media_id WHERE im.item_id = i.id LIMIT 1) AS account_id
+       FROM item i WHERE i.studio = ? AND i.poster_url IS NOT NULL ORDER BY i.release_date DESC LIMIT 1`,
+      [studio],
+    );
+  }
+
+  /**
    * 统计分面数量。
    */
-  async countFacets(kind: 'person' | 'tag' | 'collection'): Promise<number> {
+  async countFacets(kind: FacetKind): Promise<number> {
+    // 厂商是作品表里的一列
+    if (kind === 'studio') {
+      const row = await this.db.get<{ n: number }>(`SELECT COUNT(DISTINCT i.studio) AS n FROM item i WHERE i.studio IS NOT NULL AND i.studio <> ''`);
+
+      return row?.n ?? 0;
+    }
+
     const sql = {
       person: `SELECT COUNT(DISTINCT person_id) AS n FROM credit WHERE role = 'actor'`,
       tag: 'SELECT COUNT(DISTINCT tag_id) AS n FROM item_tag',
-      collection: 'SELECT COUNT(DISTINCT collection_id) AS n FROM collection_item',
     }[kind];
     const row = await this.db.get<{ n: number }>(sql);
 
@@ -477,8 +522,13 @@ export class Library {
   /**
    * 分面名称（页面标题用）。
    */
-  async getFacetName(kind: 'person' | 'tag' | 'collection', id: number): Promise<string | null> {
-    const row = await this.db.get<{ name: string }>(`SELECT name FROM ${kind} WHERE id = ?`, [id]);
+  async getFacetName(kind: FacetKind, id: number | string): Promise<string | null> {
+    // 厂商的 id 就是名字
+    if (kind === 'studio') {
+      return String(id);
+    }
+
+    const row = await this.db.get<{ name: string }>(`SELECT name FROM ${kind} WHERE id = ?`, [Number(id)]);
 
     return row?.name ?? null;
   }
@@ -506,10 +556,6 @@ export class Library {
       `SELECT t.id, t.name FROM item_tag it JOIN tag t ON t.id = it.tag_id WHERE it.item_id = ? ORDER BY t.name`,
       [id],
     );
-    const collections = await this.db.all<{ id: number; name: string }>(
-      `SELECT c.id, c.name FROM collection_item ci JOIN collection c ON c.id = ci.collection_id WHERE ci.item_id = ? ORDER BY c.name`,
-      [id],
-    );
     const media = await this.db.all<Record<string, SqlValue>>(
       `SELECT m.*, a.name AS account_name, a.kind AS account_kind FROM item_media im
        JOIN media m ON m.id = im.media_id JOIN account a ON a.id = m.account_id
@@ -533,7 +579,6 @@ export class Library {
       lastMediaId: row.last_media_id as number | null,
       actors,
       tags,
-      collections,
       media: media.map(toMedia),
       images: images.map((image) => image.url),
     };
@@ -640,13 +685,9 @@ function buildFilter(filter: ItemFilter): { where: string; params: SqlValue[]; o
     case 'tag':
       return { where: `EXISTS (SELECT 1 FROM item_tag t WHERE t.item_id = i.id AND t.tag_id = ?)`, params: [filter.id], order: recent };
 
-    // 某合集
-    case 'collection':
-      return {
-        where: `EXISTS (SELECT 1 FROM collection_item c WHERE c.item_id = i.id AND c.collection_id = ?)`,
-        params: [filter.id],
-        order: 'i.release_date, i.code',
-      };
+    // 某厂商：studio 是作品表的一列
+    case 'studio':
+      return { where: 'i.studio = ?', params: [filter.name], order: 'i.release_date DESC, i.code' };
 
     // 搜索：番号 / 标题 / 演员名
     case 'search': {

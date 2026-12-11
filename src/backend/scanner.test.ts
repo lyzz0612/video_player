@@ -54,11 +54,11 @@ function createFakeDav(files: Record<string, FakeFile>) {
   return { fetcher, calls };
 }
 
-const nfo = (code: string, title: string, actors: string[], genres: string[], set?: string) => `<movie>
+const nfo = (code: string, title: string, actors: string[], genres: string[], studio?: string) => `<movie>
   <title>${title}</title><num>${code}</num><premiered>2021-01-0${actors.length}</premiered>
   ${actors.map((name) => `<actor><name>${name}</name></actor>`).join('')}
   ${genres.map((genre) => `<genre>${genre}</genre>`).join('')}
-  ${set ? `<set><name>${set}</name></set>` : ''}
+  ${studio ? `<studio>${studio}</studio>` : ''}
 </movie>`;
 
 describe('scanAccount', () => {
@@ -86,9 +86,9 @@ describe('scanAccount', () => {
 
   const tree: Record<string, FakeFile> = {
     '/dav/影片/SSIS-001/SSIS-001-C.mp4': { size: 1000 },
-    '/dav/影片/SSIS-001/SSIS-001-C.nfo': { content: nfo('SSIS-001', '标题一', ['演员甲', '演员乙'], ['剧情'], '系列A') },
+    '/dav/影片/SSIS-001/SSIS-001-C.nfo': { content: nfo('SSIS-001', '标题一', ['演员甲', '演员乙'], ['剧情'], '厂商A') },
     '/dav/影片/SSIS-001/SSIS-001-C-poster.jpg': {},
-    '/dav/影片/ABP-123/movie.nfo': { content: nfo('ABP-123', '标题二', ['演员甲'], ['剧情', '单体'], '系列A') },
+    '/dav/影片/ABP-123/movie.nfo': { content: nfo('ABP-123', '标题二', ['演员甲'], ['剧情', '单体'], '厂商A') },
     '/dav/影片/ABP-123/abp123.mkv': {},
     '/dav/影片/ABP-123/poster.jpg': {},
     '/dav/影片/散片/FC2-PPV-1234567.mp4': {},
@@ -120,24 +120,29 @@ describe('scanAccount', () => {
     expect(abp?.posterUrl).toContain('/ABP-123/poster.jpg');
   });
 
-  it('演员 / 标签 / 合集分面按作品数排序', async () => {
+  it('演员 / 标签 / 厂商分面按作品数排序', async () => {
     await scan(tree);
 
     const people = await library.listFacets('person');
     const tags = await library.listFacets('tag');
-    const sets = await library.listFacets('collection');
+    const studios = await library.listFacets('studio');
 
     expect(people.map((facet) => [facet.name, facet.count])).toEqual([
       ['演员甲', 2],
       ['演员乙', 1],
     ]);
     expect(tags[0]).toMatchObject({ name: '剧情', count: 2 });
-    expect(sets[0]).toMatchObject({ name: '系列A', count: 2 });
-    expect(sets[0].posterUrl).not.toBeNull();
+    expect(studios[0]).toMatchObject({ name: '厂商A', count: 2 });
+    expect(studios[0].posterUrl).not.toBeNull();
 
-    const byActor = await library.listItems({ kind: 'person', id: people[0].id });
+    const byActor = await library.listItems({ kind: 'person', id: Number(people[0].id) });
 
     expect(byActor.map((item) => item.code).sort()).toEqual(['ABP-123', 'SSIS-001']);
+
+    const byStudio = await library.listItems({ kind: 'studio', name: '厂商A' });
+
+    expect(byStudio.map((item) => item.code).sort()).toEqual(['ABP-123', 'SSIS-001']);
+    expect(await library.countFacets('studio')).toBe(1);
   });
 
   it('增量扫描跳过未变文件，消失的文件标记 missing 但保留收藏', async () => {

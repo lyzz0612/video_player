@@ -1,5 +1,5 @@
 /**
- * 视频源页：列出 WebDAV / Jellyfin 配置，显示作品数、上次扫描、状态，可扫描与编辑。
+ * 视频源页：列出 WebDAV 配置，显示作品数、上次扫描、状态，可扫描与编辑。
  */
 import { router } from 'expo-router';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';

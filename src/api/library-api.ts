@@ -1,10 +1,10 @@
 /**
  * 库的对外接口（界面用到的全部方法）。两边实现同一个形状。
  */
-import type { Account, Facet, ItemCard, ItemDetail, ItemFilter, MediaFile } from '@/backend/library';
+import type { Account, Facet, FacetKind, ItemCard, ItemDetail, ItemFilter, MediaFile } from '@/backend/library';
 import type { ScanProgress, ScanResult } from '@/backend/scanner';
 
-export type { Account, Facet, ItemCard, ItemDetail, ItemFilter, MediaFile } from '@/backend/library';
+export type { Account, Facet, FacetKind, ItemCard, ItemDetail, ItemFilter, MediaFile } from '@/backend/library';
 export type { ScanProgress, ScanResult } from '@/backend/scanner';
 
 export type AccountInput = Pick<Account, 'kind' | 'name' | 'baseUrl' | 'username' | 'roots'> & {
@@ -26,9 +26,9 @@ export type LibraryApi = {
 
   listItems(filter: ItemFilter, limit?: number, offset?: number): Promise<ItemCard[]>;
   countItems(filter: ItemFilter): Promise<number>;
-  listFacets(kind: 'person' | 'tag' | 'collection', limit?: number, offset?: number): Promise<Facet[]>;
-  countFacets(kind: 'person' | 'tag' | 'collection'): Promise<number>;
-  getFacetName(kind: 'person' | 'tag' | 'collection', id: number): Promise<string | null>;
+  listFacets(kind: FacetKind, limit?: number, offset?: number): Promise<Facet[]>;
+  countFacets(kind: FacetKind): Promise<number>;
+  getFacetName(kind: FacetKind, id: number | string): Promise<string | null>;
   getItem(id: number): Promise<ItemDetail | null>;
   getMedia(id: number): Promise<MediaFile | null>;
 
