@@ -106,6 +106,8 @@ art(id, item_id, type{poster|fanart|thumb|logo}, remote_url, local_path, width, 
 
 user_state(item_id, favorite, played, position_ms, updated_at)
 
+bookmark(item_id, media_id, position_sec, thumb, created_at)   -- 打点；thumb 是截图文件名，图存文件
+
 import_payload(id, item_id, origin{nfo}, raw_json, imported_at)
 ```
 
@@ -113,6 +115,7 @@ import_payload(id, item_id, origin{nfo}, raw_json, imported_at)
 
 - 导入**只填空字段**，手工改过的自然不被覆盖（已定：元数据以本地库为准）。
 - 文件消失标 `missing`，删条目不删收藏与进度（建议）。
+- 打点挂作品 + 片源；截图存应用持久目录 `marks/<id>.jpg`，库里只记文件名；同一片源 3 秒内去重（建议）。
 - 搜索先 `LIKE` 一列拼接字段，不上 FTS（建议）。
 - **厂商**不是独立表，就是 `item.studio` 一列（NFO 的 `<studio>` / `<maker>`），分面按这列去重；NFO 的 `<set>` 仍解析但不入库。
 

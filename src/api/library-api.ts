@@ -4,7 +4,7 @@
 import type { Account, Facet, FacetKind, ItemCard, ItemDetail, ItemFilter, MediaFile } from '@/backend/library';
 import type { ScanProgress, ScanResult } from '@/backend/scanner';
 
-export type { Account, Facet, FacetKind, ItemCard, ItemDetail, ItemFilter, MediaFile } from '@/backend/library';
+export type { Account, Bookmark, Facet, FacetKind, ItemCard, ItemDetail, ItemFilter, MediaFile } from '@/backend/library';
 export type { ScanProgress, ScanResult } from '@/backend/scanner';
 
 export type AccountInput = Pick<Account, 'kind' | 'name' | 'baseUrl' | 'username' | 'roots'> & {
@@ -34,6 +34,13 @@ export type LibraryApi = {
 
   toggleFavorite(itemId: number): Promise<boolean>;
   saveProgress(itemId: number, mediaId: number, positionSec: number, durationSec: number): Promise<void>;
+
+  /** 打点。同一片源几秒内已有打点时复用那条，此时 created 为 false、positionSec 是旧打点的时间 */
+  addBookmark(itemId: number, mediaId: number, positionSec: number): Promise<{ id: number; positionSec: number; created: boolean }>;
+  /** 删除打点，连带它的截图文件 */
+  removeBookmark(bookmarkId: number): Promise<void>;
+  /** 回填打点的截图文件名；传 null 表示没有图。只有取帧的一端会调 */
+  setBookmarkThumb(bookmarkId: number, fileName: string | null): Promise<void>;
 
   getSetting(key: string): Promise<string | null>;
   setSetting(key: string, value: string): Promise<void>;

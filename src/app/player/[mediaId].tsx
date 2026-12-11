@@ -5,13 +5,14 @@
  *   左半屏上下滑 → 亮度；右半屏上下滑 → 音量；左右横滑 → 进度（拖动只改 HUD，抬手才 seek）
  *   单击 → 显隐 OSD；双击中间 → 暂停 / 继续；长按 → 临时倍速，松手复原
  * 左右边缘留 28dp 不接手势，让给系统返回。
+ * 左侧正中常驻半透明的「打点」按钮：记下当前时刻并取一帧截图，不打断播放。
  */
 import * as Brightness from 'expo-brightness';
 import { useEventListener } from 'expo';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, useWindowDimensions, View, type GestureResponderEvent } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, useWindowDimensions, View, type GestureResponderEvent } from 'react-native';
 import {
   GestureDetector,
   MouseButton,
@@ -30,6 +31,7 @@ import { formatClock } from '@/backend/format';
 import type { MediaFile } from '@/backend/library';
 import { api, notifyLibraryChanged } from '@/api/client';
 import { readDuration, seekPlayer, setPlayerRate, setPlayerVolume } from '@/player/commands';
+import { captureWithPlayer } from '@/services/frame-capture';
 import { RATE_OPTIONS, usePlayerSettings } from '@/services/settings';
 import { colors, space } from '@/theme';
 
@@ -40,13 +42,13 @@ const SAVE_EVERY_MS = 10000;
 type Source = { uri: string; headers?: Record<string, string>; code: string; media: MediaFile; startAt: number };
 
 export default function PlayerScreen() {
-  const { mediaId, itemId } = useLocalSearchParams<{ mediaId: string; itemId: string }>();
+  const { mediaId, itemId, startAt } = useLocalSearchParams<{ mediaId: string; itemId: string; startAt?: string }>();
   const [source, setSource] = useState<Source | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    resolveSource(Number(mediaId), Number(itemId)).then(setSource, (reason: Error) => setError(reason.message));
-  }, [mediaId, itemId]);
+    resolveSource(Number(mediaId), Number(itemId), Number(startAt)).then(setSource, (reason: Error) => setError(reason.message));
+  }, [mediaId, itemId, startAt]);
 
   // 地址解析失败
   if (error) {
@@ -66,9 +68,10 @@ export default function PlayerScreen() {
 }
 
 /**
- * 查媒体文件、拼带鉴权的地址，并取续播位置（只有同一片源才续播）。
+ * 查媒体文件、拼带鉴权的地址，并取起播位置。
+ * 带了起点（从打点跳过来）就用它；否则取续播位置（只有同一片源才续播）。
  */
-async function resolveSource(mediaId: number, itemId: number): Promise<Source> {
+async function resolveSource(mediaId: number, itemId: number, startAt = Number.NaN): Promise<Source> {
   const media = await api.getMedia(mediaId);
   const item = await api.getItem(itemId);
 
@@ -84,9 +87,14 @@ async function resolveSource(mediaId: number, itemId: number): Promise<Source> {
     throw new Error('视频源已删除');
   }
 
-  const startAt = item.lastMediaId === media.id ? item.positionSec : 0;
+  // 指定的起点优先
+  if (Number.isFinite(startAt)) {
+    return { uri: resolved.uri, headers: resolved.headers, code: item.code, media, startAt: Math.max(0, startAt) };
+  }
 
-  return { uri: resolved.uri, headers: resolved.headers, code: item.code, media, startAt };
+  const resume = item.lastMediaId === media.id ? item.positionSec : 0;
+
+  return { uri: resolved.uri, headers: resolved.headers, code: item.code, media, startAt: resume };
 }
 
 function Player({ source, itemId }: { source: Source; itemId: number }) {
@@ -129,6 +137,9 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
   const [rateMenu, setRateMenu] = useState(false);
   // 长按加速中：顶部常驻提示，松手消失
   const [holding, setHolding] = useState(false);
+  // 可播之后才允许打点；取帧进行中按钮转圈
+  const [ready, setReady] = useState(false);
+  const [capturing, setCapturing] = useState(false);
 
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hudTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -187,6 +198,7 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
     // Web 上 setup 执行时 <video> 还没挂载，play() 与 currentTime 都不生效。
     if (status === 'readyToPlay' && !started.current) {
       started.current = true;
+      setReady(true);
 
       if (source.startAt > 0) {
         seekPlayer(player, source.startAt);
@@ -258,14 +270,14 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
   /**
    * 短暂显示中央提示。
    */
-  const flashHud = (icon: string, text: string, ratio?: number) => {
+  const flashHud = (icon: string, text: string, ratio?: number, durationMs = 700) => {
     setHud({ icon, text, ratio });
 
     if (hudTimer.current) {
       clearTimeout(hudTimer.current);
     }
 
-    hudTimer.current = setTimeout(() => setHud(null), 700);
+    hudTimer.current = setTimeout(() => setHud(null), durationMs);
   };
 
   const togglePlay = () => {
@@ -283,6 +295,46 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
     setPickedRate(value);
     setRateMenu(false);
     flashHud('speed', `${value}x`);
+  };
+
+  /**
+   * 打点：先记下时间，再取截图。截图失败不影响打点，回详情页可以重试。
+   */
+  const addBookmark = async () => {
+    let added: Awaited<ReturnType<typeof api.addBookmark>>;
+
+    try {
+      added = await api.addBookmark(itemId, source.media.id, player.currentTime);
+    } catch {
+      flashHud('error', '打点失败', undefined, 1500);
+
+      return;
+    }
+
+    notifyLibraryChanged();
+
+    // 几秒内已有打点：不新建，也不用再取帧
+    if (!added.created) {
+      flashHud('bookmark_added', `已有打点 ${formatClock(added.positionSec)}`);
+
+      return;
+    }
+
+    const label = `已标记 ${formatClock(added.positionSec)}`;
+
+    flashHud('bookmark_added', label);
+    setCapturing(true);
+
+    const outcome = await captureWithPlayer(player, { id: added.id, mediaId: source.media.id, positionSec: added.positionSec });
+
+    setCapturing(false);
+
+    // 截图没取到：打点还在，详情页可以重试
+    if (outcome.status === 'failed') {
+      flashHud('bookmark_added', `${label}，截图失败，可在详情页重试`, undefined, 2600);
+    } else if (outcome.status === 'busy') {
+      flashHud('bookmark_added', `${label}，截图稍后可在详情页补`, undefined, 2600);
+    }
   };
 
   //endregion
@@ -438,6 +490,18 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
       <GestureDetector gesture={gestures} userSelect="none" touchAction="none">
         <View style={StyleSheet.absoluteFill} collapsable={false} />
       </GestureDetector>
+
+      {/* 常驻打点按钮：压在手势层之上，自己吃掉点击，所以不会连带触发单击 / 双击 */}
+      {ready && !failure ? (
+        <Pressable
+          accessibilityLabel="打点"
+          accessibilityRole="button"
+          disabled={capturing}
+          onPress={() => void addBookmark()}
+          style={({ pressed }) => [styles.markButton, osd && styles.markButtonAwake, pressed && { opacity: 0.9 }]}>
+          {capturing ? <ActivityIndicator size="small" color={colors.text} /> : <Icon name="bookmark_add" size={22} />}
+        </Pressable>
+      ) : null}
 
       {buffering && !failure ? (
         <View pointerEvents="none" style={styles.center}>
@@ -636,4 +700,21 @@ const styles = StyleSheet.create({
   },
   rateItem: { paddingHorizontal: space.xl, paddingVertical: space.sm, borderRadius: 6 },
   rateItemOn: { backgroundColor: colors.accent },
+  // 左侧正中的常驻打点按钮：OSD 收起时更淡，显示时变实。离左边缘留一点，不进系统返回区
+  markButton: {
+    position: 'absolute',
+    left: space.lg,
+    top: '50%',
+    marginTop: -22,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(8, 7, 5, 0.55)',
+    borderWidth: 1,
+    borderColor: colors.line,
+    opacity: 0.6,
+  },
+  markButtonAwake: { opacity: 1 },
 });

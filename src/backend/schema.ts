@@ -125,4 +125,16 @@ CREATE INDEX IF NOT EXISTS idx_item_tag_tag ON item_tag(tag_id);
 CREATE INDEX IF NOT EXISTS idx_item_studio ON item(studio);
 CREATE INDEX IF NOT EXISTS idx_media_account ON media(account_id);
 CREATE INDEX IF NOT EXISTS idx_user_state_updated ON user_state(updated_at DESC);
+
+-- 打点：播放中标记的时刻，挂作品与片源。截图存文件，这里只记文件名
+CREATE TABLE IF NOT EXISTS bookmark (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id      INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+  media_id     INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+  position_sec REAL NOT NULL,
+  thumb        TEXT,
+  created_at   INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bookmark_item ON bookmark(item_id, position_sec);
 `;

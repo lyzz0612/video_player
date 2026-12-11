@@ -53,6 +53,11 @@ export const api: LibraryApi = {
   toggleFavorite: (itemId) => rpc('toggleFavorite', itemId),
   saveProgress: (itemId, mediaId, positionSec, durationSec) => rpc('saveProgress', itemId, mediaId, positionSec, durationSec),
 
+  // 浏览器不取帧，永远不会有截图文件；这几个方法只是让接口形状和 App 内一致
+  addBookmark: (itemId, mediaId, positionSec) => rpc('addBookmark', itemId, mediaId, positionSec),
+  removeBookmark: (bookmarkId) => rpc('removeBookmark', bookmarkId),
+  setBookmarkThumb: (bookmarkId, fileName) => rpc('setBookmarkThumb', bookmarkId, fileName),
+
   getSetting: (key) => rpc('getSetting', key),
   setSetting: (key, value) => rpc('setSetting', key, value),
 

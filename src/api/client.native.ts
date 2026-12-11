@@ -4,9 +4,12 @@
  * 这个文件与 client.web.ts 只会有一个被打进包——Metro 按平台选文件，
  * 所以装到手机上的 APK 里没有 HTTP 客户端。
  */
+import { Directory, File, Paths } from 'expo-file-system';
+
 import { openExpoDriver } from '@/backend/db.native';
 import { createService } from '@/backend/service';
 import { loadSecret, saveSecret } from '@/services/credentials';
+import { MARKS_DIR, orphanThumbs } from '@/services/thumb-files';
 
 import type { LibraryApi, MediaSource } from './library-api';
 
@@ -16,6 +19,28 @@ const servicePromise = openExpoDriver().then((driver) =>
 );
 
 const getService = () => servicePromise;
+
+// 启动时清掉孤儿截图：删视频源时打点被级联删除，文件不会自己消失
+void sweepOrphanThumbs().catch(() => undefined);
+
+/**
+ * 删除目录里有、库里已经没有打点引用的截图。
+ */
+async function sweepOrphanThumbs(): Promise<void> {
+  const dir = new Directory(Paths.document, MARKS_DIR);
+
+  // 还没打过点
+  if (!dir.exists) {
+    return;
+  }
+
+  const referenced = await (await getService()).listBookmarkThumbs();
+  const existing = dir.list().filter((entry) => entry instanceof File).map((file) => file.name);
+
+  for (const name of orphanThumbs(existing, referenced)) {
+    new File(dir, name).delete();
+  }
+}
 
 export { useLibraryVersion, useLibraryQuery, useScanState, useImageSource, notifyLibraryChanged, publishScanState } from './hooks';
 
@@ -74,6 +99,33 @@ export const api: LibraryApi = {
 
   async saveProgress(itemId, mediaId, positionSec, durationSec) {
     return (await getService()).saveProgress(itemId, mediaId, positionSec, durationSec);
+  },
+
+  async addBookmark(itemId, mediaId, positionSec) {
+    return (await getService()).addBookmark(itemId, mediaId, positionSec);
+  },
+
+  /**
+   * 删行之后删掉它的截图文件。
+   */
+  async removeBookmark(bookmarkId) {
+    const fileName = await (await getService()).removeBookmark(bookmarkId);
+
+    // 没有截图，或者这一行已经不在了
+    if (!fileName) {
+      return;
+    }
+
+    const file = new File(Paths.document, MARKS_DIR, fileName);
+
+    // 文件已经不在了
+    if (file.exists) {
+      file.delete();
+    }
+  },
+
+  async setBookmarkThumb(bookmarkId, fileName) {
+    await (await getService()).setBookmarkThumb(bookmarkId, fileName);
   },
 
   async getSetting(key) {

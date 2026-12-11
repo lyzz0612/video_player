@@ -1,9 +1,10 @@
 /**
- * 作品详情：背景图 + 海报 + 番号标题 + 片源选择 + 播放 + 演员 / 厂商 / 标签。
+ * 作品详情：背景图 + 海报 + 番号标题 + 片源选择 + 播放 + 打点条 + 演员 / 厂商 / 标签。
  */
+import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { RemoteImage } from '@/components/poster';
@@ -12,10 +13,16 @@ import { formatClock, stripCode } from '@/backend/format';
 import type { MediaFile } from '@/backend/library';
 import { formatBytes } from '@/backend/update';
 import { api, notifyLibraryChanged, useLibraryQuery } from '@/api/client';
+import type { Bookmark } from '@/api/library-api';
+import { MARK_LEAD_IN_SEC, recapture, thumbUri } from '@/services/frame-capture';
 import { colors, POSTER_RATIO, radius, space } from '@/theme';
 
 /** 剧照每行张数；收起时显示两行 */
 const SHOT_COLUMNS = 3;
+
+/** 打点卡：16:9 的矮卡，一条不占太多高度 */
+const MARK_HEIGHT = 64;
+const MARK_WIDTH = Math.round((MARK_HEIGHT * 16) / 9);
 
 export default function ItemScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -103,6 +110,9 @@ export default function ItemScreen() {
           <Icon name={item.favorite ? 'favorite' : 'favorite_border'} size={24} color={item.favorite ? colors.accent : colors.text} />
         </Pressable>
       </View>
+
+      {/* 打点条：第二种「开始播放」的入口，所以紧挨着播放按钮；没有打点整块不渲染 */}
+      {item.bookmarks.length > 0 ? <BookmarkStrip itemId={item.id} bookmarks={item.bookmarks} /> : null}
 
       {item.media.length > 0 ? (
         <Block title={item.media.length > 1 ? `片源 · ${item.media.length}` : '片源'}>
@@ -217,6 +227,136 @@ function ChipBlock({ title, kind, entries }: { title: string; kind: 'person' | '
 }
 
 /**
+ * 打点条：横向单行卡片。点卡从「时间 − 10 秒」起播，右上角删除，没图的卡左上角可重试取帧。
+ */
+function BookmarkStrip({ itemId, bookmarks }: { itemId: number; bookmarks: Bookmark[] }) {
+  // 正在重试取帧的那一条；同一时间只允许一个
+  const [retryingId, setRetryingId] = useState<number | null>(null);
+
+  const play = (bookmark: Bookmark) => {
+    const startAt = Math.max(0, bookmark.positionSec - MARK_LEAD_IN_SEC);
+
+    router.push({ pathname: '/player/[mediaId]', params: { mediaId: String(bookmark.mediaId), itemId: String(itemId), startAt: String(startAt) } });
+  };
+
+  const remove = async (bookmark: Bookmark) => {
+    await api.removeBookmark(bookmark.id);
+    notifyLibraryChanged();
+  };
+
+  /**
+   * 重试取帧。成功后截图落盘并通知刷新；失败弹原因，打点本身不受影响。
+   */
+  const retry = async (bookmark: Bookmark) => {
+    setRetryingId(bookmark.id);
+
+    const outcome = await recapture(bookmark);
+
+    setRetryingId(null);
+
+    // 另一个截图还在取
+    if (outcome.status === 'busy') {
+      Alert.alert('取帧中', '另一个截图还在取，稍后再试');
+
+      return;
+    }
+
+    // 失败：打点还在，重试入口也还在
+    if (outcome.status === 'failed') {
+      Alert.alert('取帧失败', outcome.reason);
+    }
+  };
+
+  return (
+    <Block title={`打点 · ${bookmarks.length}`}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.marksScroller} contentContainerStyle={styles.marks}>
+        {bookmarks.map((bookmark) => (
+          <MarkCard
+            key={bookmark.id}
+            bookmark={bookmark}
+            retrying={retryingId === bookmark.id}
+            blocked={retryingId != null && retryingId !== bookmark.id}
+            onPlay={play}
+            onRemove={remove}
+            onRetry={retry}
+          />
+        ))}
+      </ScrollView>
+    </Block>
+  );
+}
+
+/**
+ * 打点卡：16:9，时间压在左下角。主体点击起播；动作放角落，和主体是兄弟而不是嵌套，各管各的点击。
+ */
+function MarkCard({
+  bookmark,
+  retrying,
+  blocked,
+  onPlay,
+  onRemove,
+  onRetry,
+}: {
+  bookmark: Bookmark;
+  /** 这一张正在重试取帧 */
+  retrying: boolean;
+  /** 别的张正在取帧，这一张的重试暂时不可点 */
+  blocked: boolean;
+  onPlay: (bookmark: Bookmark) => void;
+  onRemove: (bookmark: Bookmark) => void;
+  onRetry: (bookmark: Bookmark) => void;
+}) {
+  const uri = thumbUri(bookmark.thumb);
+  const missing = bookmark.mediaStatus === 'missing';
+  // 没图、片源可用、平台支持取帧，才给重试
+  const canRetry = !uri && !missing && Platform.OS !== 'web';
+
+  return (
+    <View style={styles.markCard}>
+      <Pressable
+        accessibilityLabel={`从 ${formatClock(bookmark.positionSec)} 播放`}
+        onPress={() => onPlay(bookmark)}
+        style={({ pressed }) => [StyleSheet.absoluteFill, pressed && { opacity: 0.8 }]}>
+        {/* 有图显示截图；没图显示占位与状态 */}
+        {uri ? (
+          <Image source={{ uri }} style={StyleSheet.absoluteFill} contentFit="cover" />
+        ) : (
+          <View style={[StyleSheet.absoluteFill, styles.markPlaceholder]}>
+            {retrying ? (
+              <ActivityIndicator size="small" color={colors.textDim} />
+            ) : (
+              <Label tone="faint" size={11} numberOfLines={1}>
+                {missing ? '片源已失效' : '无截图'}
+              </Label>
+            )}
+          </View>
+        )}
+        <View style={styles.markTime}>
+          <Display size={12} medium>
+            {formatClock(bookmark.positionSec)}
+          </Display>
+        </View>
+      </Pressable>
+
+      {canRetry ? (
+        <Pressable
+          accessibilityLabel="重试取帧"
+          disabled={blocked}
+          hitSlop={8}
+          onPress={() => onRetry(bookmark)}
+          style={[styles.markAction, styles.markActionLeft, blocked && { opacity: 0.35 }]}>
+          <Icon name="refresh" size={14} color={colors.text} />
+        </Pressable>
+      ) : null}
+
+      <Pressable accessibilityLabel="删除打点" hitSlop={8} onPress={() => onRemove(bookmark)} style={[styles.markAction, styles.markActionRight]}>
+        <Icon name="close" size={14} color={colors.text} />
+      </Pressable>
+    </View>
+  );
+}
+
+/**
  * 片源行：文件名 + 来源 · 大小 · 分段 · 修饰词。
  */
 function MediaRow({ media, selected, onPress }: { media: MediaFile; selected: boolean; onPress: () => void }) {
@@ -282,4 +422,23 @@ const styles = StyleSheet.create({
   mediaRowOn: { borderColor: colors.accentDeep },
   radio: { width: 16, height: 16, borderRadius: 8, borderWidth: 2, borderColor: colors.textFaint },
   radioOn: { borderColor: colors.accent, backgroundColor: colors.accent },
+  // 横向滚动条抵到屏幕两边，再用内边距把第一张卡推回内容区
+  marksScroller: { marginHorizontal: -space.lg },
+  marks: { gap: space.sm, paddingHorizontal: space.lg },
+  markCard: { width: MARK_WIDTH, height: MARK_HEIGHT, borderRadius: radius.sm, overflow: 'hidden', backgroundColor: colors.surfaceRaised },
+  markPlaceholder: { alignItems: 'center', justifyContent: 'center' },
+  markTime: { position: 'absolute', left: 4, bottom: 4, paddingHorizontal: 4, paddingVertical: 1, borderRadius: 3, backgroundColor: 'rgba(8, 7, 5, 0.72)' },
+  // 角落上的动作：常驻、半透明
+  markAction: {
+    position: 'absolute',
+    top: 4,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(8, 7, 5, 0.6)',
+  },
+  markActionLeft: { left: 4 },
+  markActionRight: { right: 4 },
 });

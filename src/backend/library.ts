@@ -43,6 +43,17 @@ export type MediaFile = {
   status: 'ok' | 'missing';
 };
 
+/** 打点：片源上的一个时刻。thumb 是截图文件名，没取到图就是 null */
+export type Bookmark = {
+  id: number;
+  mediaId: number;
+  /** 所属片源还在不在。缺失时时间与截图仍有意义，但没法重试取帧 */
+  mediaStatus: MediaFile['status'];
+  positionSec: number;
+  thumb: string | null;
+  createdAt: number;
+};
+
 export type ItemDetail = ItemCard & {
   originalTitle: string | null;
   plot: string | null;
@@ -56,6 +67,8 @@ export type ItemDetail = ItemCard & {
   lastMediaId: number | null;
   /** 额外剧照，没有就是空数组 */
   images: string[];
+  /** 打点，按时间升序；没有就是空数组 */
+  bookmarks: Bookmark[];
 };
 
 /** 分面维度：演员、标签来自各自的表，厂商是 item.studio 这一列的去重 */
@@ -116,6 +129,9 @@ const CARD_COLUMNS = `
 
 /** 媒体文件仍存在的作品才出现在列表里 */
 const VISIBLE = `EXISTS (SELECT 1 FROM item_media im JOIN media m ON m.id = im.media_id WHERE im.item_id = i.id AND m.status = 'ok')`;
+
+/** 同一片源上相差不超过这么多秒的打点视为重复 */
+export const BOOKMARK_DEDUPE_SEC = 3;
 
 export class Library {
   private constructor(private readonly db: SqlDriver) {}
@@ -567,6 +583,12 @@ export class Library {
       `SELECT i.url, m.account_id FROM item_image i LEFT JOIN media m ON m.id = i.media_id WHERE i.item_id = ? ORDER BY i.ord`,
       [id],
     );
+    // 打点带上所属片源的状态，界面据此决定能不能重试取帧
+    const bookmarks = await this.db.all<Record<string, SqlValue>>(
+      `SELECT b.id, b.media_id, b.position_sec, b.thumb, b.created_at, m.status FROM bookmark b JOIN media m ON m.id = b.media_id
+       WHERE b.item_id = ? ORDER BY b.position_sec, b.id`,
+      [id],
+    );
 
     return {
       ...toCard(row as unknown as ItemRow),
@@ -581,6 +603,7 @@ export class Library {
       tags,
       media: media.map(toMedia),
       images: images.map((image) => image.url),
+      bookmarks: bookmarks.map(toBookmark),
     };
   }
 
@@ -629,6 +652,75 @@ export class Library {
    */
   private async ensureState(itemId: number): Promise<void> {
     await this.db.run(`INSERT OR IGNORE INTO user_state (item_id, updated_at) VALUES (?, ?)`, [itemId, Date.now()]);
+  }
+
+  //endregion
+
+  //region 打点
+
+  /**
+   * 打点：记下片源上的一个时刻。同一片源上几秒内已有打点就复用那条，不新建。
+   * positionSec 是实际生效那条的时间（复用时是旧打点的）。
+   */
+  async addBookmark(itemId: number, mediaId: number, positionSec: number, now = Date.now()): Promise<{ id: number; positionSec: number; created: boolean }> {
+    let result = { id: 0, positionSec, created: false };
+
+    await this.db.transaction(async () => {
+      const near = await this.db.get<{ id: number; position_sec: number }>(
+        `SELECT id, position_sec FROM bookmark WHERE media_id = ? AND ABS(position_sec - ?) <= ? ORDER BY ABS(position_sec - ?) LIMIT 1`,
+        [mediaId, positionSec, BOOKMARK_DEDUPE_SEC, positionSec],
+      );
+
+      // 已有相近的打点
+      if (near) {
+        result = { id: near.id, positionSec: Number(near.position_sec), created: false };
+
+        return;
+      }
+
+      const inserted = await this.db.run(`INSERT INTO bookmark (item_id, media_id, position_sec, created_at) VALUES (?, ?, ?, ?)`, [
+        itemId,
+        mediaId,
+        positionSec,
+        now,
+      ]);
+
+      result = { id: inserted.lastId, positionSec, created: true };
+    });
+
+    return result;
+  }
+
+  /**
+   * 删除打点，返回它原来的截图文件名（没有图或已不存在就是 null），文件由调用方删。
+   */
+  async removeBookmark(id: number): Promise<string | null> {
+    const row = await this.db.get<{ thumb: string | null }>(`SELECT thumb FROM bookmark WHERE id = ?`, [id]);
+
+    // 已经不存在
+    if (!row) {
+      return null;
+    }
+
+    await this.db.run(`DELETE FROM bookmark WHERE id = ?`, [id]);
+
+    return row.thumb;
+  }
+
+  /**
+   * 回填打点的截图文件名；传 null 表示没有图。
+   */
+  async setBookmarkThumb(id: number, fileName: string | null): Promise<void> {
+    await this.db.run(`UPDATE bookmark SET thumb = ? WHERE id = ?`, [fileName, id]);
+  }
+
+  /**
+   * 所有打点截图的文件名，启动时清理孤儿文件用。
+   */
+  async listBookmarkThumbs(): Promise<string[]> {
+    const rows = await this.db.all<{ thumb: string }>(`SELECT thumb FROM bookmark WHERE thumb IS NOT NULL`);
+
+    return rows.map((row) => row.thumb);
   }
 
   //endregion
@@ -747,5 +839,16 @@ function toMedia(row: Record<string, SqlValue>): MediaFile {
     part: row.part == null ? null : Number(row.part),
     mods: JSON.parse(String(row.mods_json ?? '[]')) as string[],
     status: row.status as MediaFile['status'],
+  };
+}
+
+function toBookmark(row: Record<string, SqlValue>): Bookmark {
+  return {
+    id: Number(row.id),
+    mediaId: Number(row.media_id),
+    mediaStatus: row.status as Bookmark['mediaStatus'],
+    positionSec: Number(row.position_sec),
+    thumb: (row.thumb as string | null) ?? null,
+    createdAt: Number(row.created_at),
   };
 }

@@ -23,6 +23,8 @@ module.exports = {
     android: {
       package: 'top.skyup.videoplayer',
       versionCode,
+      // 库与打点截图都是私密内容，不进系统云备份（不写就是开）
+      allowBackup: false,
       adaptiveIcon: {
         backgroundColor: '#0E0D0B',
         foregroundImage: './assets/images/android-icon-foreground.png',

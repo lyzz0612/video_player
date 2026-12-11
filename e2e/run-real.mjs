@@ -1,9 +1,10 @@
-// 对着 dufs 托管的真实视频片库跑一遍：扫描 → 校验识别结果 → 真实播放（时间要前进）→ 横滑 seek → 设置二级页
+// 对着 dufs 托管的真实视频片库跑一遍：扫描 → 校验识别结果 → 真实播放（时间要前进）→ 横滑 seek → 打点 → 设置二级页
 import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 
 const OUT = process.argv[2];
 const BASE = process.env.VP_BASE ?? 'http://localhost:8081';
+const API = process.env.VP_API ?? 'http://localhost:8100';
 fs.mkdirSync(OUT, { recursive: true });
 
 const browser = await chromium.launch({
@@ -27,6 +28,21 @@ const check = (name, ok, detail = '') => {
   console.log(ok ? 'PASS' : 'FAIL', name, detail);
 };
 const visible = (text, exact = true) => page.getByText(text, { exact }).filter({ visible: true }).first();
+// 扫描在后台跑、界面不阻塞：直接问 dev-server，等出现一轮已结束的扫描
+const waitScanDone = async () => {
+  for (let i = 0; i < 150; i += 1) {
+    const response = await page.request.post(`${API}/api/rpc`, { data: { op: 'scanPoll', args: [] } });
+    const state = (await response.json()).result;
+
+    if (state?.done && state.progress) {
+      return state;
+    }
+
+    await page.waitForTimeout(1000);
+  }
+
+  return null;
+};
 const videoState = () =>
   page.evaluate(() => {
     const video = document.querySelector('video');
@@ -51,8 +67,8 @@ try {
   await test.waitFor({ timeout: 20000 });
   check('测试连接', /连接成功/.test(await test.innerText()), await test.innerText());
   await visible('保存并扫描').click();
-  await visible('全部作品').waitFor({ timeout: 90000 });
-  await page.getByText('正在扫描').waitFor({ state: 'detached', timeout: 120000 }).catch(() => {});
+  const scanned = await waitScanDone();
+  check('扫描结束', !!scanned && !scanned.error, scanned ? scanned.error ?? `新增 ${scanned.result?.added ?? '?'} 部、未识别 ${scanned.result?.unmatched?.length ?? '?'}` : '等不到扫描结束');
   await page.waitForTimeout(1500);
   await shot('r01-home');
 
@@ -125,6 +141,60 @@ try {
   const resumed = await page.locator('body').innerText();
   check('进度保存（出现「继续」）', /继续 \d+:\d{2}/.test(resumed));
 
+  // ---- 打点 ----
+  // 这部片还没打过点：整块不渲染
+  check('打点条：没有打点时不渲染', !(await page.locator('body').innerText()).includes('打点 ·'));
+
+  // 进播放页。先跳到 15 秒再打点（样片只有 28 秒），这样「时间 − 10 秒」的提前量才有得验
+  await page.getByRole('button', { name: /^继续 / }).first().click();
+  await page.locator('video').waitFor({ timeout: 20000 });
+  const markButton = page.getByLabel('打点', { exact: true });
+  await markButton.waitFor({ timeout: 15000 });
+  await page.evaluate(() => { const video = document.querySelector('video'); video.currentTime = 15; video.play(); });
+  await page.waitForTimeout(2500);
+  const markBox = await markButton.boundingBox();
+  check('打点按钮常驻于左侧正中', !!markBox && markBox.x < 60 && Math.abs(markBox.y + markBox.height / 2 - 450) < 40, JSON.stringify(markBox));
+  const beforeMark = (await videoState()).time;
+  await markButton.click();
+  await page.getByText(/^已标记 /).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(800);
+  const afterMark = await videoState();
+  check('打点不打断播放', !afterMark.paused && afterMark.time > beforeMark, `before=${beforeMark.toFixed(1)} after=${afterMark.time.toFixed(1)}`);
+  await shot('r12-player-marked');
+
+  // 回详情页：一张无图的卡；浏览器不取帧，所以也没有重试按钮
+  const backToDetail = async () => {
+    await page.mouse.click(206, 300);
+    await page.waitForTimeout(300);
+    if (!(await page.getByLabel('返回').isVisible())) await page.mouse.click(206, 300);
+    await page.getByLabel('返回').click();
+  };
+  await backToDetail();
+  await visible('打点 · 1').waitFor({ timeout: 10000 });
+  const markCard = page.getByLabel(/^从 .* 播放/).first();
+  const cardText = (await markCard.innerText()).replace(/\s+/g, ' ');
+  check('打点后详情页出现打点条', /无截图/.test(cardText) && /\d+:\d{2}/.test(cardText), cardText);
+  check('浏览器：打点无重试按钮', (await page.getByLabel('重试取帧').count()) === 0);
+  await shot('r13-detail-marks');
+
+  // 点卡起播：路由带 startAt = 时间 − 10 秒，播放器落在那附近
+  await markCard.click();
+  await page.locator('video').waitFor({ timeout: 20000 });
+  const startAt = Number(new URL(page.url()).searchParams.get('startAt'));
+  // 打点时间取自点击那一刻，和 beforeMark 只差一两帧
+  const wantStart = Math.max(0, beforeMark - 10);
+  await page.waitForTimeout(1500);
+  const jumped = await videoState();
+  check('点打点卡从「时间 − 10 秒」起播', Math.abs(startAt - wantStart) < 1 && Math.abs(jumped.time - wantStart) < 4, `startAt=${startAt.toFixed(1)} 期望≈${wantStart.toFixed(1)} 实际=${jumped.time.toFixed(1)}`);
+
+  // 回去删掉：直接删，没有确认框，列表随之消失
+  await backToDetail();
+  await visible('打点 · 1').waitFor({ timeout: 10000 });
+  await page.getByLabel('删除打点').first().click();
+  await page.getByText('打点 · 1').waitFor({ state: 'detached', timeout: 10000 });
+  check('删除打点后打点条消失', !(await page.locator('body').innerText()).includes('打点 ·'));
+  await shot('r14-detail-marks-removed');
+
   // 其他格式
   for (const [code, label] of [
     ['MIDV-201', 'MKV'],
@@ -153,13 +223,13 @@ try {
   await visible('关于').waitFor();
   await shot('r09-settings');
   await visible('播放').click();
-  await visible('快进 / 快退步长').waitFor();
-  await visible('30 秒').click();
+  await visible('横滑一整屏跳过').waitFor();
+  await visible('5 分钟').click();
   await shot('r10-settings-player');
   await page.goBack();
   await page.waitForTimeout(500);
   const hint = await page.locator('body').innerText();
-  check('设置首页摘要随设置变化', hint.includes('快进 30 秒'));
+  check('设置首页摘要随设置变化', hint.includes('横滑 5 分钟'));
   await visible('关于').click();
   await visible('检查更新').waitFor();
   await shot('r11-settings-about');

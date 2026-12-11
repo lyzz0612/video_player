@@ -183,6 +183,29 @@ export function createService({ driver, credentials, fetcher }: ServiceDeps) {
 
     //endregion
 
+    //region 打点
+
+    async addBookmark(itemId: number, mediaId: number, positionSec: number): Promise<{ id: number; positionSec: number; created: boolean }> {
+      return (await library).addBookmark(itemId, mediaId, positionSec);
+    },
+
+    /**
+     * 删行，返回它原来的截图文件名。文件由 APK 端删：这里同时跑在 Node 里，不碰文件。
+     */
+    async removeBookmark(id: number): Promise<string | null> {
+      return (await library).removeBookmark(id);
+    },
+
+    async setBookmarkThumb(id: number, fileName: string | null): Promise<void> {
+      await (await library).setBookmarkThumb(id, fileName);
+    },
+
+    async listBookmarkThumbs(): Promise<string[]> {
+      return (await library).listBookmarkThumbs();
+    },
+
+    //endregion
+
     //region 扫描
 
     /**
