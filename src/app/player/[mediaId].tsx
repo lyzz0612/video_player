@@ -26,7 +26,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Display, EmptyState, Icon, Label } from '@/components/ui';
-import { formatClock, stripCode } from '@/backend/format';
+import { formatClock } from '@/backend/format';
 import type { MediaFile } from '@/backend/library';
 import { api, notifyLibraryChanged } from '@/api/client';
 import { readDuration, seekPlayer, setPlayerRate, setPlayerVolume } from '@/player/commands';
@@ -127,6 +127,8 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
   const [hud, setHud] = useState<{ icon: string; text: string; ratio?: number } | null>(null);
   const [scrub, setScrub] = useState<number | null>(null);
   const [rateMenu, setRateMenu] = useState(false);
+  // 长按加速中：顶部常驻提示，松手消失
+  const [holding, setHolding] = useState(false);
 
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hudTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -315,19 +317,22 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
 
   const hold = useLongPressGesture({
     runOnJS: true,
-    minDuration: 500,
+    minDuration: 450,
+    // 真机手指按住会轻微抖动，默认 10 太严，容易判失败
+    maxDistance: 28,
     onActivate: () => {
       holdingRate.current = rate;
       setPlayerRate(player, settings.holdRate);
-      setHud({ icon: 'speed', text: `${settings.holdRate}x 快进中` });
+      setHolding(true);
     },
     onFinalize: () => {
       // 松手复原
       if (holdingRate.current != null) {
         setPlayerRate(player, holdingRate.current);
         holdingRate.current = null;
-        setHud(null);
       }
+
+      setHolding(false);
     },
   });
 
@@ -408,8 +413,11 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
     onFinalize: () => setHud(null),
   });
 
+  // 长按和滑动放在「同时」里：滑动是 exclusive 组，长按若也进 exclusive 会被滑动手势的
+// BEGAN 状态挡住，永远等不到 500ms 激活
   const taps = useExclusiveGestures(doubleTap, tap);
-  const gestures = useSimultaneousGestures(useExclusiveGestures(horizontal, vertical, hold), taps);
+  const drag = useExclusiveGestures(horizontal, vertical);
+  const gestures = useSimultaneousGestures(drag, hold, taps);
 
   //endregion
 
@@ -438,6 +446,15 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
               缓冲中…
             </Label>
           </View>
+        </View>
+      ) : null}
+
+      {holding ? (
+        <View pointerEvents="none" style={[styles.holdPill, { top: Math.max(insets.top, space.sm) + 52 }]}>
+          <Icon name="fast_forward" size={18} color={colors.accentInk} />
+          <Display size={16} style={{ color: colors.accentInk }}>
+            {settings.holdRate}x 加速中
+          </Display>
         </View>
       ) : null}
 
@@ -498,7 +515,7 @@ function Player({ source, itemId }: { source: Source; itemId: number }) {
               {formatClock(duration)}
             </Display>
             <Pressable onPress={() => setRateMenu((open) => !open)} style={styles.rateButton}>
-              <Display size={13}>{rate}x</Display>
+              <Display size={13}>{holding ? settings.holdRate : rate}x</Display>
             </Pressable>
           </View>
 
@@ -587,6 +604,17 @@ const styles = StyleSheet.create({
   failureBack: { alignSelf: 'center', padding: space.lg },
   topBar: { flexDirection: 'row', alignItems: 'center', gap: space.lg, paddingHorizontal: space.xl, paddingVertical: space.md, backgroundColor: 'rgba(0,0,0,0.45)' },
   timeLabel: { minWidth: 38, textAlign: 'center' },
+  holdPill: {
+    position: 'absolute',
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: colors.accent,
+  },
   playButton: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
   bottomBar: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingHorizontal: space.lg, paddingTop: space.sm, backgroundColor: 'rgba(0,0,0,0.45)' },
   seekHit: { flex: 1, height: 20, justifyContent: 'center' },

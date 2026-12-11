@@ -27,6 +27,11 @@ function toFilter(kind: string, id: string | undefined): ItemFilter {
     return { kind, id: Number(id) };
   }
 
+  // 「全部作品」与首页那一行保持同一顺序：新加入的在前
+  if (kind === 'all') {
+    return { kind: 'recent' };
+  }
+
   return { kind: (kind in TITLES ? kind : 'all') as 'all' | 'recent' | 'continue' | 'favorite' };
 }
 

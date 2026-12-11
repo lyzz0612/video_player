@@ -14,14 +14,21 @@ import { formatBytes } from '@/backend/update';
 import { api, notifyLibraryChanged, useLibraryQuery } from '@/api/client';
 import { colors, POSTER_RATIO, radius, space } from '@/theme';
 
+/** 剧照每行张数；收起时显示两行 */
+const SHOT_COLUMNS = 3;
+
 export default function ItemScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { data: item, loading } = useLibraryQuery(() => api.getItem(Number(id)), [id]);
   const [pickedMediaId, setMediaId] = useState<number | null>(null);
   const [plotOpen, setPlotOpen] = useState(false);
-  const [viewer, setViewer] = useState<string | null>(null);
+  // 全屏看图：当前是第几张，null 表示关闭
+  const [viewer, setViewer] = useState<number | null>(null);
+  const [shotsOpen, setShotsOpen] = useState(false);
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  // 剧照三列，宽度按内容区等分
+  const shotWidth = Math.floor((Math.min(width, 900) - space.lg * 2 - space.sm * (SHOT_COLUMNS - 1)) / SHOT_COLUMNS);
 
   // 加载中或不存在
   if (!item) {
@@ -119,26 +126,53 @@ export default function ItemScreen() {
       <ChipBlock title="合集" kind="collection" entries={item.collections} />
       <ChipBlock title="标签" kind="tag" entries={item.tags} />
 
-      {/* 额外剧照：来自片商目录的 extrafanart/，没有就不显示这一块 */}
+      {/* 额外剧照：来自片商目录的 extrafanart/，没有就不显示这一块。默认两行，展开看全部 */}
       {item.images.length > 0 ? (
         <Block title={`剧照 · ${item.images.length}`}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
-            {item.images.map((url) => (
-              <Pressable key={url} onPress={() => setViewer(url)} style={({ pressed }) => pressed && { opacity: 0.8 }}>
-                <View style={styles.shot}>
+          <View style={styles.shots}>
+            {(shotsOpen ? item.images : item.images.slice(0, SHOT_COLUMNS * 2)).map((url, index) => (
+              <Pressable key={url} onPress={() => setViewer(index)} style={({ pressed }) => [{ width: shotWidth }, pressed && { opacity: 0.8 }]}>
+                <View style={[styles.shot, { width: shotWidth, height: shotWidth * 0.5625 }]}>
                   <RemoteImage uri={url} accountId={accountId} fallback="" style={StyleSheet.absoluteFill} />
                 </View>
               </Pressable>
             ))}
-          </ScrollView>
+          </View>
+          {item.images.length > SHOT_COLUMNS * 2 ? (
+            <Pressable onPress={() => setShotsOpen((open) => !open)} style={styles.moreShots} hitSlop={8}>
+              <Label tone="accent" size={13} weight="600">
+                {shotsOpen ? '收起' : `查看全部 ${item.images.length} 张`}
+              </Label>
+              <Icon name={shotsOpen ? 'expand_less' : 'expand_more'} size={18} color={colors.accent} />
+            </Pressable>
+          ) : null}
         </Block>
       ) : null}
 
-      {/* 全屏看图 */}
+      {/* 全屏看图：左右切换，点空白或 × 关闭 */}
       <Modal visible={viewer != null} transparent animationType="fade" onRequestClose={() => setViewer(null)}>
         <View style={styles.viewer}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setViewer(null)} />
-          {viewer ? <RemoteImage uri={viewer} accountId={accountId} fallback="" fit="contain" style={styles.viewerImage} /> : null}
+          {viewer != null ? (
+            <RemoteImage uri={item.images[viewer]} accountId={accountId} fallback="" fit="contain" style={styles.viewerImage} />
+          ) : null}
+          {viewer != null && viewer > 0 ? (
+            <Pressable onPress={() => setViewer(viewer - 1)} style={[styles.viewerNav, { left: 12 }]} accessibilityLabel="上一张">
+              <Icon name="chevron_left" size={32} />
+            </Pressable>
+          ) : null}
+          {viewer != null && viewer < item.images.length - 1 ? (
+            <Pressable onPress={() => setViewer(viewer + 1)} style={[styles.viewerNav, { right: 12 }]} accessibilityLabel="下一张">
+              <Icon name="chevron_right" size={32} />
+            </Pressable>
+          ) : null}
+          {viewer != null ? (
+            <View style={styles.viewerCount} pointerEvents="none">
+              <Display size={15}>
+                {viewer + 1} / {item.images.length}
+              </Display>
+            </View>
+          ) : null}
           <Pressable onPress={() => setViewer(null)} style={styles.viewerClose} accessibilityLabel="关闭">
             <Icon name="close" size={24} />
           </Pressable>
@@ -208,7 +242,11 @@ function MediaRow({ media, selected, onPress }: { media: MediaFile; selected: bo
 }
 
 const styles = StyleSheet.create({
-  shot: { width: 168, height: 94, borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.surfaceRaised },
+  shots: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
+  shot: { borderRadius: radius.sm, overflow: 'hidden', backgroundColor: colors.surfaceRaised },
+  moreShots: { flexDirection: 'row', alignItems: 'center', alignSelf: 'center', gap: 2, paddingVertical: space.xs },
+  viewerNav: { position: 'absolute', top: '50%', marginTop: -24, padding: 8, borderRadius: 999, backgroundColor: colors.scrim },
+  viewerCount: { position: 'absolute', bottom: 48, alignSelf: 'center', paddingHorizontal: 12, paddingVertical: 4, borderRadius: 999, backgroundColor: colors.scrim },
   viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.94)', alignItems: 'center', justifyContent: 'center' },
   viewerImage: { width: '100%', height: '80%' },
   viewerClose: { position: 'absolute', top: 48, right: 20, padding: 8, borderRadius: 999, backgroundColor: colors.scrim },

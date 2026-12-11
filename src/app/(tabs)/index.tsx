@@ -1,8 +1,8 @@
 /**
- * 视频页：顶部分段（全部 / 最近新增 / 收藏）+ 搜索入口。
+ * 视频页：顶部分段（全部 / 演员 / 收藏）+ 搜索入口。
  */
 import { router } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -13,11 +13,11 @@ import type { Facet, ItemCard, ItemFilter } from '@/api/library-api';
 import { usePagedItems } from '@/hooks/use-paged-items';
 import { colors, space } from '@/theme';
 
-type Segment = 'all' | 'recent' | 'favorite';
+type Segment = 'all' | 'person' | 'favorite';
 
 const SEGMENTS: { key: Segment; label: string }[] = [
   { key: 'all', label: '全部' },
-  { key: 'recent', label: '最近新增' },
+  { key: 'person', label: '演员' },
   { key: 'favorite', label: '收藏' },
 ];
 
@@ -42,7 +42,7 @@ export default function VideoScreen() {
         </Pressable>
       </View>
       <ScanBanner />
-      {segment === 'all' ? <HomeView /> : <GridView filter={{ kind: segment }} />}
+      {segment === 'all' ? <HomeView /> : segment === 'person' ? <PeopleView /> : <GridView filter={{ kind: 'favorite' }} />}
     </SafeAreaView>
   );
 }
@@ -69,7 +69,58 @@ function ScanBanner() {
 }
 
 /**
- * 最近新增 / 收藏：分页海报网格。
+ * 演员：全部演员的头像网格，按作品数排序，点进去看 TA 的作品。
+ */
+function PeopleView() {
+  const { columns, cardWidth } = useGridLayout(88);
+  const version = useLibraryQuery(() => api.countFacets('person'), []);
+  const [people, setPeople] = useState<Facet[] | null>(null);
+  const total = version.data ?? 0;
+
+  useEffect(() => {
+    let cancelled = false;
+
+    api.listFacets('person', 120, 0).then((page) => !cancelled && setPeople(page));
+
+    return () => {
+      cancelled = true;
+    };
+  }, [total]);
+
+  const loadMore = () => {
+    // 已加载完或还没首屏
+    if (!people || people.length >= total) {
+      return;
+    }
+
+    api.listFacets('person', 120, people.length).then((page) => setPeople((previous) => [...(previous ?? []), ...page]));
+  };
+
+  return (
+    <FlatList
+      key={columns}
+      data={people ?? []}
+      numColumns={columns}
+      keyExtractor={(facet) => String(facet.id)}
+      onEndReached={loadMore}
+      onEndReachedThreshold={0.6}
+      columnWrapperStyle={{ gap: space.md, paddingHorizontal: space.lg }}
+      contentContainerStyle={{ gap: space.lg, paddingTop: space.md, paddingBottom: 120, flexGrow: 1 }}
+      ListEmptyComponent={people ? <EmptyState icon="person" title="还没有演员" hint="扫描到带演员信息的 NFO 后会出现在这里" /> : undefined}
+      renderItem={({ item }) => (
+        <FacetCard
+          facet={item}
+          width={cardWidth}
+          round
+          onPress={() => router.push({ pathname: '/browse/[kind]', params: { kind: 'person', id: String(item.id) } })}
+        />
+      )}
+    />
+  );
+}
+
+/**
+ * 收藏：分页海报网格。
  */
 function GridView({ filter }: { filter: ItemFilter }) {
   const { items, loadMore, loading } = usePagedItems(filter);
@@ -94,13 +145,12 @@ type HomeData = {
   accounts: number;
   continueItems: ItemCard[];
   collections: Facet[];
-  people: Facet[];
   tags: Facet[];
   recent: ItemCard[];
 };
 
 /**
- * 全部：继续观看 / 合集 / 演员 / 标签四行，有数据才出现。
+ * 全部：全部作品（按加入时间，新的在前）/ 继续观看 / 合集 / 标签，有数据才出现。
  */
 function HomeView() {
   const { data, loading } = useLibraryQuery<HomeData>(
@@ -109,7 +159,6 @@ function HomeView() {
       accounts: (await api.listAccounts()).length,
       continueItems: await api.listItems({ kind: 'continue' }, 12),
       collections: await api.listFacets('collection', 12),
-      people: await api.listFacets('person', 16),
       tags: await api.listFacets('tag', 20),
       recent: await api.listItems({ kind: 'recent' }, 12),
     }),
@@ -128,21 +177,10 @@ function HomeView() {
 
   return (
     <ScrollView contentContainerStyle={{ paddingTop: space.md, paddingBottom: 120, gap: space.xxl }}>
+      <Shelf title={`全部作品 · ${data.total}`} items={data.recent} viewAll="all" />
       <Shelf title="继续观看" items={data.continueItems} viewAll="continue" />
       <FacetShelf title="合集" kind="collection" facets={data.collections} />
-      <FacetShelf title="演员" kind="person" facets={data.people} round />
       <TagShelf tags={data.tags} />
-      <Shelf title="最近新增" items={data.recent} viewAll="recent" />
-      <View style={{ paddingHorizontal: space.lg }}>
-        <Pressable onPress={() => router.push({ pathname: '/browse/[kind]', params: { kind: 'all' } })} style={styles.allRow}>
-          <Display size={18}>全部作品</Display>
-          <Display size={18} tone="faint" medium>
-            {data.total}
-          </Display>
-          <View style={{ flex: 1 }} />
-          <Icon name="chevron_right" color={colors.textDim} />
-        </Pressable>
-      </View>
     </ScrollView>
   );
 }
@@ -150,7 +188,7 @@ function HomeView() {
 /**
  * 作品横滑行。
  */
-function Shelf({ title, items, viewAll }: { title: string; items: ItemCard[]; viewAll: 'continue' | 'recent' }) {
+function Shelf({ title, items, viewAll }: { title: string; items: ItemCard[]; viewAll: 'all' | 'continue' }) {
   const { cardWidth } = useGridLayout(120);
   const width = Math.min(cardWidth, 150);
   const renderItem = useCallback(({ item }: { item: ItemCard }) => <PosterCard item={item} width={width} />, [width]);
