@@ -47,7 +47,7 @@
 
 ## 8. 集成检查
 
-- [x] 8.1 `e2e/run-real.mjs` 补一项归档往返检查（长按归档 → 首页出现已归档入口 → 进归档页取消归档）；验证：起 8100 / 8082 独立实例跑 `run-real.mjs`，28 项全部 PASS 且 console errors 为 0。`run.ps1` 本身在这台机器上解析不了（无 BOM 的 UTF-8 脚本被 Windows PowerShell 5.1 按 GBK 读），属于既有问题，本次没改
+- [x] 8.1 `e2e/run-real.mjs` 补一项归档往返检查（长按归档 → 首页出现已归档入口 → 进归档页取消归档）；验证：按 `e2e/README.md` 跑 `run.ps1`（这台机器只有 Windows PowerShell 5.1，用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1`），28 项全部 PASS 且 console errors 为 0
 - [x] 8.2 自动化校验：`pnpm test`、`pnpm typecheck`、`pnpm lint` 全过，浏览器里实测归档往返、撤销、首页各行与排序
 - [ ] 8.3 真机验收（需要用户）：Android 开发包上长按菜单能弹出、提示条不被 tab 栏遮挡、覆盖安装后原有的作品、收藏、进度都在
 
