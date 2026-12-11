@@ -29,6 +29,10 @@ export type ItemCard = {
   favorite: boolean;
   positionSec: number;
   durationSec: number | null;
+  /** 已归档：除了归档页，哪儿都不出现 */
+  archived: boolean;
+  /** 至少有一个可用的片源 */
+  available: boolean;
 };
 
 export type MediaFile = {
@@ -85,13 +89,21 @@ export type Facet = {
 
 export type ItemFilter =
   | { kind: 'all' }
-  | { kind: 'recent' }
   | { kind: 'favorite' }
   | { kind: 'continue' }
   | { kind: 'person'; id: number }
   | { kind: 'tag'; id: number }
   | { kind: 'studio'; name: string }
-  | { kind: 'search'; text: string };
+  | { kind: 'search'; text: string }
+  /** 最近一次扫描新入库的作品 */
+  | { kind: 'lastScan' }
+  /** 已归档的作品，按归档时间从新到旧 */
+  | { kind: 'archived' }
+  /** 随机抽样，不分页；seed 决定顺序，batch 为真时只在上次扫描那批里抽 */
+  | { kind: 'sample'; seed: number; batch?: boolean };
+
+/** 最近一次扫描。「最近新增」靠 startedAt 认批次：同一次扫描入库的作品 created_at 都等于它 */
+export type LastScan = { accountId: number; startedAt: number };
 
 export type ScannedMedia = {
   accountId: number;
@@ -120,15 +132,31 @@ type ItemRow = {
   favorite: number | null;
   position_sec: number | null;
   duration_sec: number | null;
+  archived_at: number | null;
+  available: number | null;
 };
 
-const CARD_COLUMNS = `
-  i.id, i.code, i.title, i.poster_url, i.release_date,
-  (SELECT m.account_id FROM item_media im JOIN media m ON m.id = im.media_id WHERE im.item_id = i.id ORDER BY m.id LIMIT 1) AS account_id,
-  us.favorite, us.position_sec, us.duration_sec`;
+/** 至少有一个状态为 ok 的片源 */
+const HAS_MEDIA = `EXISTS (SELECT 1 FROM item_media im JOIN media m ON m.id = im.media_id WHERE im.item_id = i.id AND m.status = 'ok')`;
 
-/** 媒体文件仍存在的作品才出现在列表里 */
-const VISIBLE = `EXISTS (SELECT 1 FROM item_media im JOIN media m ON m.id = im.media_id WHERE im.item_id = i.id AND m.status = 'ok')`;
+/** 浏览查询用：有片源且未归档 */
+const ACTIVE = `${HAS_MEDIA} AND i.archived_at IS NULL`;
+
+/** 归档页用：已归档，不要求有片源（文件全丢的也要能恢复） */
+const ARCHIVED = `i.archived_at IS NOT NULL`;
+
+/** 收藏的排在前。没有状态行时 us.favorite 为 NULL，降序天然排在最后 */
+const FAVORITES_FIRST = 'us.favorite DESC, ';
+
+/** setting 里记最近一次扫描的键 */
+const LAST_SCAN_KEY = 'last_scan';
+
+/** 片源所属的视频源优先取可用的那个：ok 排在 missing 前面 */
+const CARD_COLUMNS = `
+  i.id, i.code, i.title, i.poster_url, i.release_date, i.archived_at,
+  (SELECT m.account_id FROM item_media im JOIN media m ON m.id = im.media_id WHERE im.item_id = i.id ORDER BY m.status DESC, m.id LIMIT 1) AS account_id,
+  ${HAS_MEDIA} AS available,
+  us.favorite, us.position_sec, us.duration_sec`;
 
 /** 同一片源上相差不超过这么多秒的打点视为重复 */
 export const BOOKMARK_DEDUPE_SEC = 3;
@@ -137,24 +165,43 @@ export class Library {
   private constructor(private readonly db: SqlDriver) {}
 
   /**
-   * 打开库并幂等建表。
+   * 打开库并幂等建表，补齐旧库缺的列。
    */
   static async open(db: SqlDriver): Promise<Library> {
     await db.exec(SCHEMA_SQL);
-    await db.run(`INSERT OR IGNORE INTO setting (key, value) VALUES ('schema_version', ?)`, [String(SCHEMA_VERSION)]);
+    await Library.addMissingColumns(db);
+    // 版本号只作记录。旧库里记的值可能落后于实际结构，所以写成真实值而不是沿用
+    await db.run(
+      `INSERT INTO setting (key, value) VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      [String(SCHEMA_VERSION)],
+    );
 
     return new Library(db);
+  }
+
+  /**
+   * 给已有的表补上后来加的列。CREATE TABLE IF NOT EXISTS 不会改已存在的表，
+   * 所以按列名探测，缺了才 ALTER；新旧库走同一条路，不依赖版本号。
+   */
+  private static async addMissingColumns(db: SqlDriver): Promise<void> {
+    const columns = await db.all<{ name: string }>(`PRAGMA table_info(item)`);
+    const names = new Set(columns.map((column) => column.name));
+
+    // 归档标记
+    if (!names.has('archived_at')) {
+      await db.run(`ALTER TABLE item ADD COLUMN archived_at INTEGER`);
+    }
   }
 
   //region 视频源
 
   /**
-   * 列出全部视频源及其作品数。
+   * 列出全部视频源及其作品数（已归档的不计）。
    */
   async listAccounts(): Promise<Account[]> {
     const rows = await this.db.all<Record<string, SqlValue>>(`
-      SELECT a.*, (SELECT COUNT(DISTINCT im.item_id) FROM media m JOIN item_media im ON im.media_id = m.id
-                   WHERE m.account_id = a.id AND m.status = 'ok') AS item_count
+      SELECT a.*, (SELECT COUNT(DISTINCT im.item_id) FROM media m JOIN item_media im ON im.media_id = m.id JOIN item i ON i.id = im.item_id
+                   WHERE m.account_id = a.id AND m.status = 'ok' AND i.archived_at IS NULL) AS item_count
       FROM account a ORDER BY a.id`);
 
     return rows.map(toAccount);
@@ -220,6 +267,8 @@ export class Library {
 
   /**
    * 写入一个扫描到的媒体文件：建作品（按番号）、挂媒体、导入 NFO（只填空字段）。
+   * 新作品的 created_at 用的是传入的 now。扫描器传的是扫描开始时间，所以同一次扫描入库的作品
+   * created_at 完全相同——「最近新增」靠这个认批次，改时间来源前先看 setLastScan。
    */
   async importMedia(scanned: ScannedMedia, now = Date.now()): Promise<{ itemId: number; created: boolean }> {
     let itemId = 0;
@@ -399,14 +448,14 @@ export class Library {
   //region 查询
 
   /**
-   * 按维度分页列作品。
+   * 按维度分页列作品。抽样（sample）不分页，只取 limit 条。
    */
   async listItems(filter: ItemFilter, limit = 60, offset = 0): Promise<ItemCard[]> {
-    const { where, params, order } = buildFilter(filter);
+    const { visible, where, params, order, orderParams } = await buildFilter(this.db, filter);
     const rows = await this.db.all<ItemRow>(
       `SELECT ${CARD_COLUMNS} FROM item i LEFT JOIN user_state us ON us.item_id = i.id
-       WHERE ${VISIBLE} AND ${where} ORDER BY ${order} LIMIT ? OFFSET ?`,
-      [...params, limit, offset],
+       WHERE ${visible} AND ${where} ORDER BY ${order} LIMIT ? OFFSET ?`,
+      [...params, ...orderParams, limit, offset],
     );
 
     return rows.map(toCard);
@@ -416,9 +465,9 @@ export class Library {
    * 统计某维度下的作品数。
    */
   async countItems(filter: ItemFilter): Promise<number> {
-    const { where, params } = buildFilter(filter);
+    const { visible, where, params } = await buildFilter(this.db, filter);
     const row = await this.db.get<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM item i LEFT JOIN user_state us ON us.item_id = i.id WHERE ${VISIBLE} AND ${where}`,
+      `SELECT COUNT(*) AS n FROM item i LEFT JOIN user_state us ON us.item_id = i.id WHERE ${visible} AND ${where}`,
       params,
     );
 
@@ -441,7 +490,7 @@ export class Library {
     const rows = await this.db.all<{ id: number; name: string; count: number; thumb: string | null }>(
       `SELECT f.id, f.name, COUNT(DISTINCT i.id) AS count, ${kind === 'person' ? 'f.thumb' : 'NULL'} AS thumb
        FROM ${join.table} f JOIN ${join.link} JOIN item i ON i.id = l.item_id
-       WHERE ${VISIBLE}
+       WHERE ${ACTIVE}
        GROUP BY f.id ORDER BY count DESC, f.name LIMIT ? OFFSET ?`,
       [limit, offset],
     );
@@ -471,7 +520,7 @@ export class Library {
   private async listStudioFacets(limit: number, offset: number): Promise<Facet[]> {
     const rows = await this.db.all<{ name: string; count: number }>(
       `SELECT i.studio AS name, COUNT(DISTINCT i.id) AS count FROM item i
-       WHERE ${VISIBLE} AND i.studio IS NOT NULL AND i.studio <> ''
+       WHERE ${ACTIVE} AND i.studio IS NOT NULL AND i.studio <> ''
        GROUP BY i.studio ORDER BY count DESC, i.studio LIMIT ? OFFSET ?`,
       [limit, offset],
     );
@@ -487,7 +536,7 @@ export class Library {
   }
 
   /**
-   * 取分面里最新一部有海报的作品当封面。
+   * 取分面里最新一部有海报的可见作品当封面（已归档、片源丢失的不算）。
    */
   private async findFacetCover(kind: 'person' | 'tag', id: number): Promise<{ poster_url: string; account_id: number | null } | null> {
     const link = {
@@ -498,37 +547,39 @@ export class Library {
     return this.db.get(
       `SELECT i.poster_url,
               (SELECT m.account_id FROM item_media im JOIN media m ON m.id = im.media_id WHERE im.item_id = i.id LIMIT 1) AS account_id
-       FROM item i JOIN ${link} WHERE i.poster_url IS NOT NULL ORDER BY i.release_date DESC LIMIT 1`,
+       FROM item i JOIN ${link} WHERE ${ACTIVE} AND i.poster_url IS NOT NULL ORDER BY i.release_date DESC LIMIT 1`,
       [id],
     );
   }
 
   /**
-   * 厂商的封面：最新一部有海报、属于该厂商的作品。
+   * 厂商的封面：最新一部有海报、属于该厂商的可见作品。
    */
   private async findStudioCover(studio: string): Promise<{ poster_url: string; account_id: number | null } | null> {
     return this.db.get(
       `SELECT i.poster_url,
               (SELECT m.account_id FROM item_media im JOIN media m ON m.id = im.media_id WHERE im.item_id = i.id LIMIT 1) AS account_id
-       FROM item i WHERE i.studio = ? AND i.poster_url IS NOT NULL ORDER BY i.release_date DESC LIMIT 1`,
+       FROM item i WHERE ${ACTIVE} AND i.studio = ? AND i.poster_url IS NOT NULL ORDER BY i.release_date DESC LIMIT 1`,
       [studio],
     );
   }
 
   /**
-   * 统计分面数量。
+   * 统计分面数量。口径与 listFacets 一致：只算有片源且未归档的作品。
    */
   async countFacets(kind: FacetKind): Promise<number> {
     // 厂商是作品表里的一列
     if (kind === 'studio') {
-      const row = await this.db.get<{ n: number }>(`SELECT COUNT(DISTINCT i.studio) AS n FROM item i WHERE i.studio IS NOT NULL AND i.studio <> ''`);
+      const row = await this.db.get<{ n: number }>(
+        `SELECT COUNT(DISTINCT i.studio) AS n FROM item i WHERE ${ACTIVE} AND i.studio IS NOT NULL AND i.studio <> ''`,
+      );
 
       return row?.n ?? 0;
     }
 
     const sql = {
-      person: `SELECT COUNT(DISTINCT person_id) AS n FROM credit WHERE role = 'actor'`,
-      tag: 'SELECT COUNT(DISTINCT tag_id) AS n FROM item_tag',
+      person: `SELECT COUNT(DISTINCT c.person_id) AS n FROM credit c JOIN item i ON i.id = c.item_id WHERE ${ACTIVE} AND c.role = 'actor'`,
+      tag: `SELECT COUNT(DISTINCT t.tag_id) AS n FROM item_tag t JOIN item i ON i.id = t.item_id WHERE ${ACTIVE}`,
     }[kind];
     const row = await this.db.get<{ n: number }>(sql);
 
@@ -656,6 +707,34 @@ export class Library {
 
   //endregion
 
+  //region 归档与扫描批次
+
+  /**
+   * 归档或取消归档。只是标记：不删数据、不动远端文件、不清进度与收藏。
+   * 文件丢失后回来、或者出现在别的视频源，作品仍是归档——导入按番号找到同一个作品，不会碰这一列。
+   */
+  async setArchived(itemId: number, archived: boolean, now = Date.now()): Promise<void> {
+    await this.db.run(`UPDATE item SET archived_at = ? WHERE id = ?`, [archived ? now : null, itemId]);
+  }
+
+  /**
+   * 记录最近一次扫描，扫描结束时调用（成功、失败、取消都算）。
+   */
+  async setLastScan(scan: LastScan): Promise<void> {
+    await this.setSetting(LAST_SCAN_KEY, JSON.stringify(scan));
+  }
+
+  /**
+   * 最近一次扫描；从没扫描过返回 null。
+   */
+  async getLastScan(): Promise<LastScan | null> {
+    const raw = await this.getSetting(LAST_SCAN_KEY);
+
+    return raw ? parseLastScan(raw) : null;
+  }
+
+  //endregion
+
   //region 打点
 
   /**
@@ -746,40 +825,42 @@ export class Library {
   //endregion
 }
 
+type FilterSql = {
+  /** 可见性条件，随维度而变：归档页用 ARCHIVED，其余用 ACTIVE */
+  visible: string;
+  where: string;
+  params: SqlValue[];
+  order: string;
+  /** ORDER BY 里的参数（抽样用的乘数），绑定顺序排在 params 之后 */
+  orderParams: SqlValue[];
+};
+
 /**
  * 把维度翻译成 WHERE / ORDER BY。
  */
-function buildFilter(filter: ItemFilter): { where: string; params: SqlValue[]; order: string } {
-  const recent = 'i.created_at DESC, i.id DESC';
+async function buildFilter(db: SqlDriver, filter: ItemFilter): Promise<FilterSql> {
+  const listed = (where: string, params: SqlValue[], order: string): FilterSql => ({ visible: ACTIVE, where, params, order: FAVORITES_FIRST + order, orderParams: [] });
 
   switch (filter.kind) {
-    // 最近新增
-    case 'recent':
-      return { where: '1 = 1', params: [], order: recent };
-
-    // 收藏
+    // 收藏：本来就是收藏，按最近操作在前
     case 'favorite':
-      return { where: 'us.favorite = 1', params: [], order: 'us.updated_at DESC' };
+      return { visible: ACTIVE, where: 'us.favorite = 1', params: [], order: 'us.updated_at DESC', orderParams: [] };
 
-    // 继续观看：有进度且未看完
+    // 继续观看：有进度且未看完，按最近观看在前
     case 'continue':
-      return { where: 'us.position_sec > 0', params: [], order: 'us.updated_at DESC' };
+      return { visible: ACTIVE, where: 'us.position_sec > 0', params: [], order: 'us.updated_at DESC', orderParams: [] };
 
     // 某演员
     case 'person':
-      return {
-        where: `EXISTS (SELECT 1 FROM credit c WHERE c.item_id = i.id AND c.person_id = ?)`,
-        params: [filter.id],
-        order: 'i.release_date DESC, i.code',
-      };
+      return listed(`EXISTS (SELECT 1 FROM credit c WHERE c.item_id = i.id AND c.person_id = ?)`, [filter.id], 'i.release_date DESC, i.code');
 
     // 某标签
     case 'tag':
-      return { where: `EXISTS (SELECT 1 FROM item_tag t WHERE t.item_id = i.id AND t.tag_id = ?)`, params: [filter.id], order: recent };
+      return listed(`EXISTS (SELECT 1 FROM item_tag t WHERE t.item_id = i.id AND t.tag_id = ?)`, [filter.id], 'i.release_date DESC, i.code');
 
     // 某厂商：studio 是作品表的一列
     case 'studio':
-      return { where: 'i.studio = ?', params: [filter.name], order: 'i.release_date DESC, i.code' };
+      return listed('i.studio = ?', [filter.name], 'i.release_date DESC, i.code');
 
     // 搜索：番号 / 标题 / 演员名
     case 'search': {
@@ -788,14 +869,88 @@ function buildFilter(filter: ItemFilter): { where: string; params: SqlValue[]; o
       return {
         where: `(i.code LIKE ? ESCAPE '\\' OR i.title LIKE ? ESCAPE '\\' OR i.original_title LIKE ? ESCAPE '\\'
                  OR EXISTS (SELECT 1 FROM credit c JOIN person p ON p.id = c.person_id WHERE c.item_id = i.id AND p.name LIKE ? ESCAPE '\\'))`,
+        visible: ACTIVE,
         params: [like, like, like, like],
-        order: 'i.code',
+        order: FAVORITES_FIRST + 'i.code',
+        orderParams: [],
       };
+    }
+
+    // 最近一次扫描新入库的作品：同一批的 created_at 全等于那次扫描的开始时间
+    case 'lastScan': {
+      const startedAt = await readLastScanStartedAt(db);
+
+      // 从没扫描过
+      if (startedAt === null) {
+        return { visible: ACTIVE, where: '0 = 1', params: [], order: FAVORITES_FIRST + 'i.code', orderParams: [] };
+      }
+
+      return listed('i.created_at = ?', [startedAt], 'i.code');
+    }
+
+    // 归档页：按归档时间从新到旧，不要求有片源
+    case 'archived':
+      return { visible: ARCHIVED, where: '1 = 1', params: [], order: 'i.archived_at DESC, i.id DESC', orderParams: [] };
+
+    // 随机抽样：乘数决定排列，同一个 seed 顺序固定
+    case 'sample': {
+      const orderParams = [sampleMultiplier(filter.seed)];
+
+      // 全库里抽
+      if (!filter.batch) {
+        return { visible: ACTIVE, where: '1 = 1', params: [], order: SAMPLE_ORDER, orderParams };
+      }
+
+      const startedAt = await readLastScanStartedAt(db);
+
+      // 从没扫描过
+      if (startedAt === null) {
+        return { visible: ACTIVE, where: '0 = 1', params: [], order: SAMPLE_ORDER, orderParams };
+      }
+
+      // 只在上次扫描那批里抽
+      return { visible: ACTIVE, where: 'i.created_at = ?', params: [startedAt], order: SAMPLE_ORDER, orderParams };
     }
 
     // 全部
     default:
-      return { where: '1 = 1', params: [], order: 'i.code' };
+      return listed('1 = 1', [], 'i.code');
+  }
+}
+
+/**
+ * 抽样的排序式：id 乘以乘数，取低 32 位里的高 24 位。
+ * 乘积先 CAST 成整数——node:sqlite 把 JS 数字绑成 REAL，不 CAST 就成了浮点运算，不同驱动的顺序会不一样。
+ */
+const SAMPLE_ORDER = `(CAST(i.id * ? AS INTEGER) % 4294967296) / 256, i.id`;
+
+/**
+ * 抽样用的乘数：由 seed 算出一个奇数。乘数决定排列——seed 只是加在结果上的话等于平移，顺序不会变。
+ */
+function sampleMultiplier(seed: number): number {
+  return (((Math.imul(seed, 1103515245) + 12345) >>> 0) % 2147483648) | 1;
+}
+
+/**
+ * 最近一次扫描的开始时间；没扫描过返回 null。
+ */
+async function readLastScanStartedAt(db: SqlDriver): Promise<number | null> {
+  const row = await db.get<{ value: string }>(`SELECT value FROM setting WHERE key = ?`, [LAST_SCAN_KEY]);
+
+  return row ? (parseLastScan(row.value)?.startedAt ?? null) : null;
+}
+
+/**
+ * 解析 last_scan；内容不对当作没有。
+ */
+function parseLastScan(raw: string): LastScan | null {
+  try {
+    const scan = JSON.parse(raw) as Partial<LastScan>;
+
+    return typeof scan.accountId === 'number' && typeof scan.startedAt === 'number' ? { accountId: scan.accountId, startedAt: scan.startedAt } : null;
+  } catch {
+    // 不是合法 JSON
+    return null;
   }
 }
 
@@ -823,6 +978,8 @@ function toCard(row: ItemRow): ItemCard {
     accountId: row.account_id == null ? null : Number(row.account_id),
     releaseDate: row.release_date,
     favorite: row.favorite === 1,
+    archived: row.archived_at != null,
+    available: row.available === 1,
     positionSec: Number(row.position_sec ?? 0),
     durationSec: row.duration_sec == null ? null : Number(row.duration_sec),
   };

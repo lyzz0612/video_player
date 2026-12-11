@@ -34,13 +34,16 @@ export type ScanOptions = {
   signal?: AbortSignal;
   /** 生成图片完整地址（含主机），扫描器只知道远端路径 */
   resolveUrl: (path: string) => string;
+  /** 扫描开始时间，缺省取当前时间。调用方记下它，扫描结束后就能认出这一批新入库的作品 */
+  startedAt?: number;
 };
 
 /**
  * 扫描一个视频源的全部根目录。
  */
 export async function scanAccount(options: ScanOptions): Promise<ScanResult> {
-  const startedAt = Date.now();
+  // 这一批新作品的 created_at 都会是它：「最近新增」靠这个认批次
+  const startedAt = options.startedAt ?? Date.now();
   const known = await options.library.listKnownMedia(options.accountId);
   const progress: ScanProgress = { dirs: 0, files: 0, added: 0, updated: 0, skipped: 0, unmatched: [], currentDir: '' };
   const errors: string[] = [];

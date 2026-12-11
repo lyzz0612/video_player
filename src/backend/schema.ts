@@ -1,9 +1,9 @@
 /**
- * 表结构。没有存量数据，幂等建表即可，不引入迁移框架。
+ * 表结构。幂等建表，不引入迁移框架；后来给已有表加的列由 Library.open 探测补齐。
  * 结构参考 Kodi 的 movie / actor_link / genre_link / art / bookmark，主键换成番号。
  * 不含集合（sets）：这个维度已由厂商（item.studio）取代。
  */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS account (
@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS item (
   rating          REAL,
   poster_url      TEXT,
   fanart_url      TEXT,
+  archived_at     INTEGER,
   created_at      INTEGER NOT NULL,
   updated_at      INTEGER NOT NULL
 );

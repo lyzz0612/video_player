@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { openNodeDriver } from './db.node';
 import { Library } from './library';
 import { scanAccount } from './scanner';
+import { createService } from './service';
 import { buildUrl, DavClient } from './webdav';
 
 type FakeFile = { content?: string; size?: number; etag?: string };
@@ -70,7 +71,10 @@ describe('scanAccount', () => {
     accountId = await library.saveAccount({ kind: 'webdav', name: 'NAS', baseUrl: 'https://nas.local/dav', username: 'u', roots: ['/影片'] });
   });
 
-  async function scan(files: Record<string, FakeFile>) {
+  /**
+   * 扫一遍。startedAt 不传就取当前时间。
+   */
+  async function scan(files: Record<string, FakeFile>, startedAt?: number) {
     const dav = createFakeDav(files);
     const client = new DavClient('https://nas.local/dav', { username: 'u', password: 'p' }, dav.fetcher);
     const result = await scanAccount({
@@ -78,6 +82,7 @@ describe('scanAccount', () => {
       roots: ['/影片'],
       client,
       library,
+      startedAt,
       resolveUrl: (path) => (path.startsWith('http') ? path : buildUrl('https://nas.local/dav', path)),
     });
 
@@ -201,4 +206,69 @@ describe('scanAccount', () => {
     expect(await library.countItems({ kind: 'all' })).toBe(0);
     expect(await library.listAccounts()).toEqual([]);
   });
+
+  it('最近新增只包含本次扫描新增的作品', async () => {
+    const first = await scan(tree, 1000);
+    await library.setLastScan({ accountId, startedAt: 1000 });
+
+    expect(first.result.added).toBe(3);
+    expect(await library.countItems({ kind: 'lastScan' })).toBe(3);
+
+    // 新来一部再扫：只有它算最近新增
+    const bigger: Record<string, FakeFile> = { ...tree, '/dav/影片/NEW-001/NEW-001.mp4': {} };
+    const second = await scan(bigger, 2000);
+    await library.setLastScan({ accountId, startedAt: 2000 });
+
+    expect(second.result.added).toBe(1);
+    expect((await library.listItems({ kind: 'lastScan' })).map((item) => item.code)).toEqual(['NEW-001']);
+
+    // 没有新增的一次扫描之后为空
+    await scan(bigger, 3000);
+    await library.setLastScan({ accountId, startedAt: 3000 });
+
+    expect(await library.countItems({ kind: 'lastScan' })).toBe(0);
+  });
+
+  it('扫描结束时会记下这次扫描，中途取消也记', async () => {
+    const dav = createFakeDav(tree);
+    // 每个请求慢一点，才有机会扫到一半取消
+    const slow = (async (input: string, init?: RequestInit) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      return dav.fetcher(input, init);
+    }) as unknown as typeof fetch;
+    const service = createService({ driver: openNodeDriver(), credentials: { load: async () => 'p', save: async () => undefined }, fetcher: slow });
+    const id = await service.saveAccount({ kind: 'webdav', name: 'NAS', baseUrl: 'https://nas.local/dav', username: 'u', roots: ['/影片'] });
+
+    // 完整扫一次
+    await service.scanStart(id);
+    await until(async () => (await service.scanPoll()).done);
+
+    expect((await service.getLastScan())?.accountId).toBe(id);
+    expect(await service.countItems({ kind: 'lastScan' })).toBe(3);
+
+    // 扫到一半取消
+    await service.scanStart(id);
+    await until(async () => ((await service.scanPoll()).progress?.dirs ?? 0) >= 1);
+    await service.scanCancel();
+    await until(async () => (await service.scanPoll()).done);
+
+    expect((await service.scanPoll()).error).toBe('扫描已取消');
+    expect((await service.getLastScan())?.startedAt).toEqual(expect.any(Number));
+  });
 });
+
+/**
+ * 轮询直到条件成立，超时抛错。
+ */
+async function until(condition: () => Promise<boolean>): Promise<void> {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    if (await condition()) {
+      return;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  throw new Error('等待超时');
+}

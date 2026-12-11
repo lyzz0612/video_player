@@ -2,7 +2,7 @@
  * 视频页：顶部分段（全部 / 演员 / 收藏）+ 搜索入口。
  */
 import { router } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -140,27 +140,42 @@ function GridView({ filter }: { filter: ItemFilter }) {
   );
 }
 
+/** 每条货架取几张 */
+const SHELF_SIZE = 12;
+
 type HomeData = {
   total: number;
   accounts: number;
   continueItems: ItemCard[];
   studios: Facet[];
   tags: Facet[];
-  recent: ItemCard[];
+  /** 全部作品行的随机货架 */
+  allItems: ItemCard[];
+  /** 上次扫描新增的数量；为 0 时最近新增整行不出现 */
+  recentCount: number;
+  /** 最近新增行的随机货架，只在上次扫描那批里抽 */
+  recentItems: ItemCard[];
+  /** 已归档的数量；为 0 时入口不出现 */
+  archivedCount: number;
 };
 
 /**
- * 全部：继续观看 / 厂商 / 标签 / 最近新增，有数据才出现。
+ * 全部：全部作品 / 继续观看 / 厂商 / 标签 / 最近新增 / 已归档，有数据才出现。
+ * 两条作品货架随机抽取：seed 在进入分段时抽一次，之后的刷新不重抽，切走再回来才换。
  */
 function HomeView() {
+  const seed = useRef(randomSeed()).current;
   const { data, loading } = useLibraryQuery<HomeData>(
     async () => ({
       total: await api.countItems({ kind: 'all' }),
       accounts: (await api.listAccounts()).length,
-      continueItems: await api.listItems({ kind: 'continue' }, 12),
+      continueItems: await api.listItems({ kind: 'continue' }, SHELF_SIZE),
       studios: await api.listFacets('studio', 12),
       tags: await api.listFacets('tag', 20),
-      recent: await api.listItems({ kind: 'recent' }, 12),
+      allItems: await api.listItems({ kind: 'sample', seed }, SHELF_SIZE),
+      recentCount: await api.countItems({ kind: 'lastScan' }),
+      recentItems: await api.listItems({ kind: 'sample', seed: seed + 1, batch: true }, SHELF_SIZE),
+      archivedCount: await api.countItems({ kind: 'archived' }),
     }),
     [],
   );
@@ -177,18 +192,24 @@ function HomeView() {
 
   return (
     <ScrollView contentContainerStyle={{ paddingTop: space.md, paddingBottom: 120, gap: space.xxl }}>
+      <Shelf title="全部作品" count={data.total} items={data.allItems} viewAll="all" />
       <Shelf title="继续观看" items={data.continueItems} viewAll="continue" />
       <FacetShelf title="厂商" kind="studio" facets={data.studios} />
       <TagShelf tags={data.tags} />
-      <Shelf title="最近新增" items={data.recent} viewAll="all" />
+      {/* 上次扫描没有新增时整行不出现 */}
+      {data.recentCount > 0 ? <Shelf title="最近新增" count={data.recentCount} items={data.recentItems} viewAll="lastScan" /> : null}
+      {/* 没有已归档的作品时入口不出现 */}
+      {data.archivedCount > 0 ? (
+        <SectionHeader title="已归档" count={data.archivedCount} onAction={() => router.push({ pathname: '/browse/[kind]', params: { kind: 'archived' } })} />
+      ) : null}
     </ScrollView>
   );
 }
 
 /**
- * 作品横滑行。
+ * 作品横滑行：标题（可带数量）+ 货架 + 查看全部。
  */
-function Shelf({ title, items, viewAll }: { title: string; items: ItemCard[]; viewAll: 'all' | 'continue' }) {
+function Shelf({ title, count, items, viewAll }: { title: string; count?: number; items: ItemCard[]; viewAll: 'all' | 'continue' | 'lastScan' }) {
   const { cardWidth } = useGridLayout(120);
   const width = Math.min(cardWidth, 150);
   const renderItem = useCallback(({ item }: { item: ItemCard }) => <PosterCard item={item} width={width} />, [width]);
@@ -200,7 +221,7 @@ function Shelf({ title, items, viewAll }: { title: string; items: ItemCard[]; vi
 
   return (
     <View>
-      <SectionHeader title={title} onAction={() => router.push({ pathname: '/browse/[kind]', params: { kind: viewAll } })} />
+      <SectionHeader title={title} count={count} onAction={() => router.push({ pathname: '/browse/[kind]', params: { kind: viewAll } })} />
       <FlatList
         horizontal
         data={items}
@@ -298,6 +319,13 @@ function NoContent({ hasAccounts }: { hasAccounts?: boolean }) {
       action={<Button label="添加视频源" icon="add" onPress={() => router.push({ pathname: '/source/[id]', params: { id: 'new' } })} />}
     />
   );
+}
+
+/**
+ * 货架抽样用的种子：一个 31 位整数。
+ */
+function randomSeed(): number {
+  return Math.floor(Math.random() * 2147483648);
 }
 
 const styles = StyleSheet.create({

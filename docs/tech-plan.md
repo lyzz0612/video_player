@@ -33,6 +33,12 @@
 | 22 | 暂不接 Jellyfin | 「jellyfin也暂时不接了」 |
 | 23 | 集合维度换成厂商 | 「集合现在看起来没啥作用，换成厂商」 |
 | 24 | 最近新增放到底部，不做顶部标签页 | 「最近新增还是要的，只是放到全部的底下，不要放到顶部标签页」 |
+| 25 | 归档按整部作品、不分来源；只是标记，不删数据、不动远端文件 | 「整部作品不分来源都不想要了」「不要出现在普通列表中，可以加一个归档列表」 |
+| 26 | 归档跨扫描保留：片源丢失后回来、或别的视频源加回来，仍是归档 | 「后面某个源再加回来还是归档的，可以留」 |
+| 27 | 归档入口两处都要：详情页、长按海报 | 「最后交付是详情和长按都要」 |
+| 28 | 首页第一行是全部作品，货架每次随机 | 「全部作品放最前面」「全部那里顺序可以随机，这样每次看到都不一样」 |
+| 29 | 只有货架随机；点开「查看全部」固定排序，收藏在前 | 「列表随机是只在外面显示三四条的那几个」「点开查看全部还是固定排序，收藏的排前面」 |
+| 30 | 最近新增只显示上次扫描加进来的 | 「最近添加应该只显示上次扫描加进来的」 |
 
 ---
 
@@ -87,7 +93,7 @@ Item      作品 —— 番号为准
 account(id, kind{webdav}, name, base_url, secret_ref, roots_json, last_scan_at, status)
 
 item(id, code UNIQUE, title, original_title, plot, release_date, duration_min,
-     studio, created_at, updated_at)
+     studio, archived_at, created_at, updated_at)   -- archived_at：归档时间，NULL = 未归档
 
 media(id, account_id, remote_path, size, etag, duration_sec,
       width, height, video_codec, audio_codec, audio_ch, subtitle_langs,
@@ -118,6 +124,9 @@ import_payload(id, item_id, origin{nfo}, raw_json, imported_at)
 - 打点挂作品 + 片源；截图存应用持久目录 `marks/<id>.jpg`，库里只记文件名；同一片源 3 秒内去重（建议）。
 - 搜索先 `LIKE` 一列拼接字段，不上 FTS（建议）。
 - **厂商**不是独立表，就是 `item.studio` 一列（NFO 的 `<studio>` / `<maker>`），分面按这列去重；NFO 的 `<set>` 仍解析但不入库。
+- **归档**只是 `item.archived_at` 一个标记（已定 25、26）。浏览查询统一用「有可用片源且未归档」，只有归档页用「已归档、不要求有片源」；详情与扫描不过滤（建议）。
+- **给已有表加列不走版本号**：`setting.schema_version` 只作记录（旧库里记的值曾经落后于实际结构），`Library.open` 按列名探测、缺了才 `ALTER`（建议）。
+- **同一次扫描入库的作品 `created_at` 相同**，都等于那次扫描的开始时间；「最近新增」据此认批次，扫描结束时把 `{ accountId, startedAt }` 写进 `setting.last_scan`，成败与取消都写（建议）。
 
 ### 番号归一化（建议）
 
@@ -250,12 +259,14 @@ repo/
 | M4 浏览维度 | 完成 | 继续观看 / 厂商 / 演员 / 标签 / 收藏 / 搜索 |
 | M5 打包 + 自更新 | 代码完成，未跑 CI | 本机 release 构建通过（arm64 36.6 MB）；workflow 还没在 GitHub 上跑过 |
 | M6 Jellyfin + 刮削 | 已取消 | 刮削交给独立的 mdcz 处理；Jellyfin 暂不接入 |
+| 归档 + 首页重排 | 完成，未上真机 | 长按与详情页归档、可撤销、归档页；全部作品置顶随机货架；查看全部收藏在前；最近新增只算上次扫描 |
 
 验证方式：
 
-- `pnpm test`：40 个单测（番号 23 例、NFO、PROPFIND、扫描端到端、库查询、更新清单）。
-- `e2e/`：dufs 托管的真实视频片库，Chrome 跑 14 项检查，全部通过。
-- 真机：还没装过 APK，手势手感、ExoPlayer 编码兼容、亮度调节、自更新安装都要在设备上验。
+- `pnpm test`：79 个单测（番号 23 例、NFO、PROPFIND、扫描端到端、库查询、更新清单、归档与排序 26 例、打点与截图文件 13 例）。
+- `e2e/`：dufs 托管的真实视频片库，Chrome 跑 28 项检查（含打点 7 项、归档往返 6 项），全部通过。
+- 归档与首页另有一段 30 项的浏览器检查（行的顺序、货架随机与稳定、撤销、归档页、收藏在前、空库），对着开发库的副本跑，全部通过。
+- 真机：还没装过 APK，手势手感、ExoPlayer 编码兼容、亮度调节、自更新安装、长按菜单、归档后覆盖安装都要在设备上验。
 
 ## 11. 未定 / 风险
 

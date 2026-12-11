@@ -97,6 +97,14 @@ export const api: LibraryApi = {
     return (await getService()).toggleFavorite(itemId);
   },
 
+  async setArchived(itemId, archived) {
+    return (await getService()).setArchived(itemId, archived);
+  },
+
+  async getLastScan() {
+    return (await getService()).getLastScan();
+  },
+
   async saveProgress(itemId, mediaId, positionSec, durationSec) {
     return (await getService()).saveProgress(itemId, mediaId, positionSec, durationSec);
   },

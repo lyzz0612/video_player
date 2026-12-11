@@ -5,6 +5,8 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
+import { SheetHost } from '@/components/sheet';
+import { ToastHost } from '@/components/toast';
 import { colors, fonts } from '@/theme';
 
 SplashScreen.preventAutoHideAsync();
@@ -47,6 +49,9 @@ export default function RootLayout() {
           <Stack.Screen name="player/[mediaId]" options={{ headerShown: false, animation: 'fade', orientation: 'landscape' }} />
           <Stack.Screen name="source/[id]" options={{ title: '视频源', presentation: 'modal' }} />
         </Stack>
+        {/* 全局的底部菜单与提示条：后渲染的兄弟节点盖在页面上面 */}
+        <SheetHost />
+        <ToastHost />
       </ThemeProvider>
     </GestureHandlerRootView>
   );

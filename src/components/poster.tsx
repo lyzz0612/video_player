@@ -11,6 +11,7 @@ import type { Facet, ItemCard } from '@/api/library-api';
 import { stripCode } from '@/backend/format';
 import { colors, POSTER_RATIO, radius, space } from '@/theme';
 
+import { openItemActions } from './item-actions';
 import { Display, Icon, Label } from './ui';
 
 /**
@@ -55,7 +56,7 @@ function Placeholder({ text, style }: { text: string; style: object }) {
 }
 
 /**
- * 单张海报卡：图 + 进度条 + 番号 + 标题。
+ * 单张海报卡：图 + 进度条 + 番号 + 标题。长按弹出操作菜单（收藏 / 归档）。
  */
 export const PosterCard = memo(function PosterCard({ item, width }: { item: ItemCard; width: number }) {
   const height = width * POSTER_RATIO;
@@ -65,9 +66,11 @@ export const PosterCard = memo(function PosterCard({ item, width }: { item: Item
   return (
     <Pressable
       onPress={() => router.push({ pathname: '/item/[id]', params: { id: String(item.id) } })}
+      onLongPress={() => openItemActions(item)}
       style={({ pressed }) => [{ width }, pressed && { opacity: 0.8, transform: [{ scale: 0.98 }] }]}>
       <View style={[styles.frame, { width, height }]}>
-        <RemoteImage uri={item.posterUrl} accountId={item.accountId} fallback={item.code} style={StyleSheet.absoluteFill} />
+        {/* 片源全部丢失时不去请求已经不存在的图，直接画番号占位 */}
+        <RemoteImage uri={item.available ? item.posterUrl : null} accountId={item.accountId} fallback={item.code} style={StyleSheet.absoluteFill} />
         {item.favorite ? (
           <View style={styles.favorite}>
             <Icon name="favorite" size={14} color={colors.accent} />
@@ -82,8 +85,12 @@ export const PosterCard = memo(function PosterCard({ item, width }: { item: Item
       <Display size={15} style={{ marginTop: space.sm }} numberOfLines={1}>
         {item.code}
       </Display>
-      {/* 没有标题（没 NFO）就不占一行，番号已经显示在上面 */}
-      {title ? (
+      {/* 片源全部丢失时标明原因；否则有标题才占一行（没 NFO 就不占，番号已经显示在上面） */}
+      {!item.available ? (
+        <Label tone="faint" size={12} numberOfLines={1}>
+          文件已不存在
+        </Label>
+      ) : title ? (
         <Label tone="dim" size={12} numberOfLines={1}>
           {title}
         </Label>

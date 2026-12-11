@@ -8,7 +8,7 @@
 import { parseCode } from './code';
 import type { SqlDriver } from './db';
 import type { NfoData } from './nfo';
-import { Library, type Account, type Facet, type FacetKind, type ItemCard, type ItemDetail, type ItemFilter, type MediaFile } from './library';
+import { Library, type Account, type Facet, type FacetKind, type ItemCard, type ItemDetail, type ItemFilter, type LastScan, type MediaFile } from './library';
 import { scanAccount, type ScanProgress, type ScanResult } from './scanner';
 import { buildUrl, createAuthHeader, DavClient } from './webdav';
 
@@ -163,10 +163,18 @@ export function createService({ driver, credentials, fetcher }: ServiceDeps) {
 
     //endregion
 
-    //region 用户状态与设置
+    //region 用户状态、归档与设置
 
     async toggleFavorite(itemId: number): Promise<boolean> {
       return (await library).toggleFavorite(itemId);
+    },
+
+    async setArchived(itemId: number, archived: boolean): Promise<void> {
+      await (await library).setArchived(itemId, archived);
+    },
+
+    async getLastScan(): Promise<LastScan | null> {
+      return (await library).getLastScan();
     },
 
     async saveProgress(itemId: number, mediaId: number, positionSec: number, durationSec: number): Promise<void> {
@@ -233,6 +241,7 @@ export function createService({ driver, credentials, fetcher }: ServiceDeps) {
       }
 
       const controller = new AbortController();
+      const startedAt = Date.now();
       const run: ScanRun = { accountId, controller, progress: { ...EMPTY_PROGRESS }, done: false, result: null, error: null };
 
       scan = run;
@@ -244,6 +253,7 @@ export function createService({ driver, credentials, fetcher }: ServiceDeps) {
             roots: account.roots,
             client,
             library: await library,
+            startedAt,
             signal: controller.signal,
             resolveUrl: (path) => (/^https?:\/\//i.test(path) ? path : buildUrl(account.baseUrl, path)),
             onProgress: (progress) => {
@@ -255,6 +265,8 @@ export function createService({ driver, credentials, fetcher }: ServiceDeps) {
           run.error = (error as Error).message;
           await finishScan(accountId, run.error);
         } finally {
+          // 不论成败都记下这次扫描：失败或取消之前已经入库的作品也算这一批。记不上也不能让扫描状态卡住
+          await (await library).setLastScan({ accountId, startedAt }).catch(() => undefined);
           run.done = true;
         }
       })();

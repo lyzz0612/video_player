@@ -1,4 +1,4 @@
-// 对着 dufs 托管的真实视频片库跑一遍：扫描 → 校验识别结果 → 真实播放（时间要前进）→ 横滑 seek → 打点 → 设置二级页
+// 对着 dufs 托管的真实视频片库跑一遍：扫描 → 校验识别结果 → 真实播放（时间要前进）→ 横滑 seek → 打点 → 归档往返 → 设置二级页
 import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 
@@ -26,6 +26,27 @@ const shot = async (name) => {
 const check = (name, ok, detail = '') => {
   results.push({ name, ok, detail });
   console.log(ok ? 'PASS' : 'FAIL', name, detail);
+};
+
+/** 某张海报上的一个点：先把卡片滚进视口，再取番号标签上方 70px（落在海报里） */
+const posterPoint = async (code) => {
+  const label = page.getByText(code, { exact: true }).filter({ visible: true }).last();
+
+  await label.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(400);
+
+  const box = await label.boundingBox();
+
+  return { x: Math.min(400, Math.max(12, Math.round(box.x + box.width / 2))), y: Math.round(box.y - 70) };
+};
+
+/** 长按 */
+const longPress = async ({ x, y }) => {
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.waitForTimeout(700);
+  await page.mouse.up();
+  await page.waitForTimeout(400);
 };
 const visible = (text, exact = true) => page.getByText(text, { exact }).filter({ visible: true }).first();
 // 扫描在后台跑、界面不阻塞：直接问 dev-server，等出现一轮已结束的扫描
@@ -217,6 +238,35 @@ try {
     () => check('首页出现继续观看', false),
   );
   await shot('r08-home-continue');
+
+  // 归档往返：长按归档 → 提示条 → 全部作品里消失 → 归档页长按恢复 → 回到全部作品
+  await page.waitForTimeout(5200);
+  await longPress(await posterPoint('ABF-301'));
+  check('长按海报弹出菜单', (await page.getByText('归档', { exact: true }).filter({ visible: true }).count()) === 1);
+  await page.getByText('归档', { exact: true }).filter({ visible: true }).last().click();
+  await page.getByText('已归档 · ABF-301', { exact: true }).waitFor({ timeout: 8000 }).then(
+    () => check('归档后出现可撤销的提示条', true),
+    () => check('归档后出现可撤销的提示条', false),
+  );
+  await shot('r12-archive-toast');
+  await page.goto(`${BASE}/browse/all`, { waitUntil: 'load' });
+  await visible('SSIS-101').waitFor({ timeout: 20000 });
+  check('归档的作品不在全部作品里', !(await page.locator('body').innerText()).includes('ABF-301'));
+  await page.goto(`${BASE}/browse/archived`, { waitUntil: 'load' });
+  await visible('ABF-301').waitFor({ timeout: 20000 });
+  check('归档页列出它，标题带总数', /已归档 · 1/.test(await page.locator('body').innerText()));
+  await shot('r13-archive-page');
+  await longPress(await posterPoint('ABF-301'));
+  await page.getByText('取消归档', { exact: true }).filter({ visible: true }).last().click();
+  await visible('没有已归档的作品').waitFor({ timeout: 10000 }).then(
+    () => check('归档页长按恢复，页面变空', true),
+    () => check('归档页长按恢复，页面变空', false),
+  );
+  await page.goto(`${BASE}/browse/all`, { waitUntil: 'load' });
+  await visible('ABF-301').waitFor({ timeout: 20000 }).then(
+    () => check('恢复后回到全部作品', true),
+    () => check('恢复后回到全部作品', false),
+  );
 
   // 设置二级页
   await page.goto(`${BASE}/settings`, { waitUntil: 'load' });

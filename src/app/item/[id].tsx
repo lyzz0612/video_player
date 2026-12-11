@@ -1,12 +1,13 @@
 /**
- * 作品详情：背景图 + 海报 + 番号标题 + 片源选择 + 播放 + 打点条 + 演员 / 厂商 / 标签。
+ * 作品详情：背景图 + 海报 + 番号标题 + 片源选择 + 播放 + 打点条 + 演员 / 厂商 / 标签；右上角归档。
  */
 import { Image } from 'expo-image';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { archiveWithUndo } from '@/components/item-actions';
 import { RemoteImage } from '@/components/poster';
 import { Button, Chip, Display, EmptyState, Icon, Label } from '@/components/ui';
 import { formatClock, stripCode } from '@/backend/format';
@@ -67,128 +68,145 @@ export default function ItemScreen() {
   };
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: colors.bg }} contentContainerStyle={{ paddingBottom: 64 }}>
-      <View style={{ height: heroHeight }}>
-        <RemoteImage uri={item.fanartUrl ?? item.posterUrl} accountId={accountId} fallback="" style={StyleSheet.absoluteFill} />
-        <View style={[StyleSheet.absoluteFill, styles.heroShade]} />
-        <View style={styles.heroFade} />
-      </View>
+    <>
+      {/* 导航栏右侧：归档 / 取消归档。操作后留在当前页，结果用提示条反馈 */}
+      <Stack.Screen
+        options={{
+          headerRight: () => (
+            <Pressable
+              onPress={() => void archiveWithUndo(item, !item.archived)}
+              hitSlop={10}
+              accessibilityLabel={item.archived ? '取消归档' : '归档'}
+              style={{ marginRight: space.sm, padding: space.xs }}>
+              <Icon name={item.archived ? 'unarchive' : 'archive'} size={22} color={item.archived ? colors.accent : colors.text} />
+            </Pressable>
+          ),
+        }}
+      />
 
-      <View style={[styles.head, { marginTop: -posterWidth * 0.9 }]}>
-        <View style={[styles.poster, { width: posterWidth, height: posterWidth * POSTER_RATIO }]}>
-          <RemoteImage uri={item.posterUrl} accountId={accountId} fallback={item.code} style={StyleSheet.absoluteFill} />
+      <ScrollView style={{ flex: 1, backgroundColor: colors.bg }} contentContainerStyle={{ paddingBottom: 64 }}>
+        <View style={{ height: heroHeight }}>
+          <RemoteImage uri={item.fanartUrl ?? item.posterUrl} accountId={accountId} fallback="" style={StyleSheet.absoluteFill} />
+          <View style={[StyleSheet.absoluteFill, styles.heroShade]} />
+          <View style={styles.heroFade} />
         </View>
-        <View style={styles.headText}>
-          <View style={styles.codePlate}>
-            <Display size={15} style={{ color: colors.accentInk }}>
-              {item.code}
-            </Display>
+
+        <View style={[styles.head, { marginTop: -posterWidth * 0.9 }]}>
+          <View style={[styles.poster, { width: posterWidth, height: posterWidth * POSTER_RATIO }]}>
+            <RemoteImage uri={item.posterUrl} accountId={accountId} fallback={item.code} style={StyleSheet.absoluteFill} />
           </View>
-          {/* 没有标题时只显示上面的番号，不写“未命名” */}
-          {stripCode(item.title, item.code) ? (
-            <Label size={17} weight="600" numberOfLines={4} style={{ lineHeight: 23 }}>
-              {stripCode(item.title, item.code)}
-            </Label>
-          ) : null}
-          {meta ? (
-            <Label tone="dim" size={12}>
-              {meta}
-            </Label>
-          ) : null}
-        </View>
-      </View>
-
-      <View style={styles.actions}>
-        <Button
-          label={resumable ? `继续 ${formatClock(item.positionSec)}` : '播放'}
-          icon="play_arrow"
-          onPress={play}
-          disabled={mediaId == null}
-          style={{ flex: 1 }}
-        />
-        <Pressable onPress={toggleFavorite} style={styles.favButton} accessibilityLabel={item.favorite ? '取消收藏' : '收藏'}>
-          <Icon name={item.favorite ? 'favorite' : 'favorite_border'} size={24} color={item.favorite ? colors.accent : colors.text} />
-        </Pressable>
-      </View>
-
-      {/* 打点条：第二种「开始播放」的入口，所以紧挨着播放按钮；没有打点整块不渲染 */}
-      {item.bookmarks.length > 0 ? <BookmarkStrip itemId={item.id} bookmarks={item.bookmarks} /> : null}
-
-      {item.media.length > 0 ? (
-        <Block title={item.media.length > 1 ? `片源 · ${item.media.length}` : '片源'}>
-          {item.media.map((media) => (
-            <MediaRow key={media.id} media={media} selected={media.id === mediaId} onPress={() => setMediaId(media.id)} />
-          ))}
-        </Block>
-      ) : null}
-
-      {item.plot ? (
-        <Block title="简介">
-          <Pressable onPress={() => setPlotOpen((open) => !open)}>
-            <Label tone="dim" style={{ lineHeight: 21 }} numberOfLines={plotOpen ? undefined : 3}>
-              {item.plot}
-            </Label>
-          </Pressable>
-        </Block>
-      ) : null}
-
-      <ChipBlock title="演员" kind="person" entries={item.actors} />
-      {item.studio ? <ChipBlock title="厂商" kind="studio" entries={[{ id: item.studio, name: item.studio }]} /> : null}
-      <ChipBlock title="标签" kind="tag" entries={item.tags} />
-
-      {/* 额外剧照：来自片商目录的 extrafanart/，没有就不显示这一块。默认两行，展开看全部 */}
-      {item.images.length > 0 ? (
-        <Block title={`剧照 · ${item.images.length}`}>
-          <View style={styles.shots}>
-            {(shotsOpen ? item.images : item.images.slice(0, SHOT_COLUMNS * 2)).map((url, index) => (
-              <Pressable key={url} onPress={() => setViewer(index)} style={({ pressed }) => [{ width: shotWidth }, pressed && { opacity: 0.8 }]}>
-                <View style={[styles.shot, { width: shotWidth, height: shotWidth * 0.5625 }]}>
-                  <RemoteImage uri={url} accountId={accountId} fallback="" style={StyleSheet.absoluteFill} />
-                </View>
-              </Pressable>
-            ))}
-          </View>
-          {item.images.length > SHOT_COLUMNS * 2 ? (
-            <Pressable onPress={() => setShotsOpen((open) => !open)} style={styles.moreShots} hitSlop={8}>
-              <Label tone="accent" size={13} weight="600">
-                {shotsOpen ? '收起' : `查看全部 ${item.images.length} 张`}
-              </Label>
-              <Icon name={shotsOpen ? 'expand_less' : 'expand_more'} size={18} color={colors.accent} />
-            </Pressable>
-          ) : null}
-        </Block>
-      ) : null}
-
-      {/* 全屏看图：左右切换，点空白或 × 关闭 */}
-      <Modal visible={viewer != null} transparent animationType="fade" onRequestClose={() => setViewer(null)}>
-        <View style={styles.viewer}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setViewer(null)} />
-          {viewer != null ? (
-            <RemoteImage uri={item.images[viewer]} accountId={accountId} fallback="" fit="contain" style={styles.viewerImage} />
-          ) : null}
-          {viewer != null && viewer > 0 ? (
-            <Pressable onPress={() => setViewer(viewer - 1)} style={[styles.viewerNav, { left: 12 }]} accessibilityLabel="上一张">
-              <Icon name="chevron_left" size={32} />
-            </Pressable>
-          ) : null}
-          {viewer != null && viewer < item.images.length - 1 ? (
-            <Pressable onPress={() => setViewer(viewer + 1)} style={[styles.viewerNav, { right: 12 }]} accessibilityLabel="下一张">
-              <Icon name="chevron_right" size={32} />
-            </Pressable>
-          ) : null}
-          {viewer != null ? (
-            <View style={styles.viewerCount} pointerEvents="none">
-              <Display size={15}>
-                {viewer + 1} / {item.images.length}
+          <View style={styles.headText}>
+            <View style={styles.codePlate}>
+              <Display size={15} style={{ color: colors.accentInk }}>
+                {item.code}
               </Display>
             </View>
-          ) : null}
-          <Pressable onPress={() => setViewer(null)} style={styles.viewerClose} accessibilityLabel="关闭">
-            <Icon name="close" size={24} />
+            {/* 没有标题时只显示上面的番号，不写“未命名” */}
+            {stripCode(item.title, item.code) ? (
+              <Label size={17} weight="600" numberOfLines={4} style={{ lineHeight: 23 }}>
+                {stripCode(item.title, item.code)}
+              </Label>
+            ) : null}
+            {meta ? (
+              <Label tone="dim" size={12}>
+                {meta}
+              </Label>
+            ) : null}
+          </View>
+        </View>
+
+        <View style={styles.actions}>
+          <Button
+            label={resumable ? `继续 ${formatClock(item.positionSec)}` : '播放'}
+            icon="play_arrow"
+            onPress={play}
+            disabled={mediaId == null}
+            style={{ flex: 1 }}
+          />
+          <Pressable onPress={toggleFavorite} style={styles.favButton} accessibilityLabel={item.favorite ? '取消收藏' : '收藏'}>
+            <Icon name={item.favorite ? 'favorite' : 'favorite_border'} size={24} color={item.favorite ? colors.accent : colors.text} />
           </Pressable>
         </View>
-      </Modal>
-    </ScrollView>
+
+        {/* 打点条：第二种「开始播放」的入口，所以紧挨着播放按钮；没有打点整块不渲染 */}
+        {item.bookmarks.length > 0 ? <BookmarkStrip itemId={item.id} bookmarks={item.bookmarks} /> : null}
+
+        {item.media.length > 0 ? (
+          <Block title={item.media.length > 1 ? `片源 · ${item.media.length}` : '片源'}>
+            {item.media.map((media) => (
+              <MediaRow key={media.id} media={media} selected={media.id === mediaId} onPress={() => setMediaId(media.id)} />
+            ))}
+          </Block>
+        ) : null}
+
+        {item.plot ? (
+          <Block title="简介">
+            <Pressable onPress={() => setPlotOpen((open) => !open)}>
+              <Label tone="dim" style={{ lineHeight: 21 }} numberOfLines={plotOpen ? undefined : 3}>
+                {item.plot}
+              </Label>
+            </Pressable>
+          </Block>
+        ) : null}
+
+        <ChipBlock title="演员" kind="person" entries={item.actors} />
+        {item.studio ? <ChipBlock title="厂商" kind="studio" entries={[{ id: item.studio, name: item.studio }]} /> : null}
+        <ChipBlock title="标签" kind="tag" entries={item.tags} />
+
+        {/* 额外剧照：来自片商目录的 extrafanart/，没有就不显示这一块。默认两行，展开看全部 */}
+        {item.images.length > 0 ? (
+          <Block title={`剧照 · ${item.images.length}`}>
+            <View style={styles.shots}>
+              {(shotsOpen ? item.images : item.images.slice(0, SHOT_COLUMNS * 2)).map((url, index) => (
+                <Pressable key={url} onPress={() => setViewer(index)} style={({ pressed }) => [{ width: shotWidth }, pressed && { opacity: 0.8 }]}>
+                  <View style={[styles.shot, { width: shotWidth, height: shotWidth * 0.5625 }]}>
+                    <RemoteImage uri={url} accountId={accountId} fallback="" style={StyleSheet.absoluteFill} />
+                  </View>
+                </Pressable>
+              ))}
+            </View>
+            {item.images.length > SHOT_COLUMNS * 2 ? (
+              <Pressable onPress={() => setShotsOpen((open) => !open)} style={styles.moreShots} hitSlop={8}>
+                <Label tone="accent" size={13} weight="600">
+                  {shotsOpen ? '收起' : `查看全部 ${item.images.length} 张`}
+                </Label>
+                <Icon name={shotsOpen ? 'expand_less' : 'expand_more'} size={18} color={colors.accent} />
+              </Pressable>
+            ) : null}
+          </Block>
+        ) : null}
+
+        {/* 全屏看图：左右切换，点空白或 × 关闭 */}
+        <Modal visible={viewer != null} transparent animationType="fade" onRequestClose={() => setViewer(null)}>
+          <View style={styles.viewer}>
+            <Pressable style={StyleSheet.absoluteFill} onPress={() => setViewer(null)} />
+            {viewer != null ? (
+              <RemoteImage uri={item.images[viewer]} accountId={accountId} fallback="" fit="contain" style={styles.viewerImage} />
+            ) : null}
+            {viewer != null && viewer > 0 ? (
+              <Pressable onPress={() => setViewer(viewer - 1)} style={[styles.viewerNav, { left: 12 }]} accessibilityLabel="上一张">
+                <Icon name="chevron_left" size={32} />
+              </Pressable>
+            ) : null}
+            {viewer != null && viewer < item.images.length - 1 ? (
+              <Pressable onPress={() => setViewer(viewer + 1)} style={[styles.viewerNav, { right: 12 }]} accessibilityLabel="下一张">
+                <Icon name="chevron_right" size={32} />
+              </Pressable>
+            ) : null}
+            {viewer != null ? (
+              <View style={styles.viewerCount} pointerEvents="none">
+                <Display size={15}>
+                  {viewer + 1} / {item.images.length}
+                </Display>
+              </View>
+            ) : null}
+            <Pressable onPress={() => setViewer(null)} style={styles.viewerClose} accessibilityLabel="关闭">
+              <Icon name="close" size={24} />
+            </Pressable>
+          </View>
+        </Modal>
+      </ScrollView>
+    </>
   );
 }
 

@@ -1,10 +1,10 @@
 /**
  * 库的对外接口（界面用到的全部方法）。两边实现同一个形状。
  */
-import type { Account, Facet, FacetKind, ItemCard, ItemDetail, ItemFilter, MediaFile } from '@/backend/library';
+import type { Account, Facet, FacetKind, ItemCard, ItemDetail, ItemFilter, LastScan, MediaFile } from '@/backend/library';
 import type { ScanProgress, ScanResult } from '@/backend/scanner';
 
-export type { Account, Bookmark, Facet, FacetKind, ItemCard, ItemDetail, ItemFilter, MediaFile } from '@/backend/library';
+export type { Account, Bookmark, Facet, FacetKind, ItemCard, ItemDetail, ItemFilter, LastScan, MediaFile } from '@/backend/library';
 export type { ScanProgress, ScanResult } from '@/backend/scanner';
 
 export type AccountInput = Pick<Account, 'kind' | 'name' | 'baseUrl' | 'username' | 'roots'> & {
@@ -33,7 +33,11 @@ export type LibraryApi = {
   getMedia(id: number): Promise<MediaFile | null>;
 
   toggleFavorite(itemId: number): Promise<boolean>;
+  /** 归档或取消归档，按整部作品 */
+  setArchived(itemId: number, archived: boolean): Promise<void>;
   saveProgress(itemId: number, mediaId: number, positionSec: number, durationSec: number): Promise<void>;
+  /** 最近一次扫描；从没扫描过为 null */
+  getLastScan(): Promise<LastScan | null>;
 
   /** 打点。同一片源几秒内已有打点时复用那条，此时 created 为 false、positionSec 是旧打点的时间 */
   addBookmark(itemId: number, mediaId: number, positionSec: number): Promise<{ id: number; positionSec: number; created: boolean }>;

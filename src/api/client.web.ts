@@ -51,6 +51,8 @@ export const api: LibraryApi = {
   getMedia: (id) => rpc('getMedia', id),
 
   toggleFavorite: (itemId) => rpc('toggleFavorite', itemId),
+  setArchived: (itemId, archived) => rpc('setArchived', itemId, archived),
+  getLastScan: () => rpc('getLastScan'),
   saveProgress: (itemId, mediaId, positionSec, durationSec) => rpc('saveProgress', itemId, mediaId, positionSec, durationSec),
 
   // 浏览器不取帧，永远不会有截图文件；这几个方法只是让接口形状和 App 内一致
